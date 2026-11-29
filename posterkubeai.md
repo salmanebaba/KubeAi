@@ -3,7 +3,7 @@
 **Adaptive Routing and Replica Management for Efficient LLM Inference**
 
 Authors: Y. Najmi, S. Baba, N. Elmarzouqy, A. Ezzhar  
-Project snapshot: 15 November 2026
+Project snapshot: 29 November 2026
 
 This document explains the research vision, current implementation, experimental methodology, preliminary results and next steps. It supports the poster and oral presentation; installation commands remain in the [main README](README.md).
 
@@ -13,7 +13,7 @@ Serving a large language model requires balancing variable user demand against l
 
 Adding model replicas or GPUs does not automatically improve throughput. Poor traffic distribution, shared-resource contention, insufficient demand and communication overhead can limit the benefit. Conversely, keeping too many replicas active can consume resources without delivering useful additional work.
 
-KubeAI explores telemetry-informed request routing and, as a longer-term objective, replica management. vLLM executes the language model; KubeAI decides which eligible serving endpoint receives each request and provides tools to evaluate that decision.
+KubeAI studies how to serve changing inference demand within latency and reliability targets while using GPU resources efficiently. vLLM executes the language model. KubeAI selects a serving endpoint for each request and records evidence to support future decisions about adding, removing and placing replicas.
 
 ## 2. Research question and objectives
 
@@ -24,10 +24,11 @@ The objectives are to:
 - Compare Round robin, Capacity and the proposed KubeAI routing policy under controlled workloads.
 - Measure latency, throughput, failures, GPU utilization, VRAM usage and GPU energy per unit of delivered work.
 - Identify the operating frontier: how much demand a configuration can serve before response times, queues or failures become unacceptable.
-- Determine when to maintain, add, remove or relocate model replicas.
+- Start with a small serving configuration and determine when a second replica helps on a shared GPU.
+- Evaluate when placing a second replica on an independent GPU improves service enough to justify the additional energy or cost.
 - Build reproducible experiments that explain where a policy helps and where it does not.
 
-The desired long-term outcome is to meet an agreed service target with appropriate GPU resources and energy use. The current prototype evaluates routing; it has not demonstrated automatic scaling or a reduction in the number of required GPUs.
+The desired long-term outcome is to meet an agreed service target with the GPU capacity required by the workload. The current prototype implements routing and measurement. The lab uses a manual replica count, and automatic capacity decisions remain a research goal.
 
 ## 3. Main concepts
 
@@ -41,29 +42,27 @@ The desired long-term outcome is to meet an agreed service target with appropria
 | Replica management | Deciding when to add, remove or maintain serving instances; planned |
 | Benchmark | A controlled workload with saved settings, requests and measurements |
 
-Two replicas on one GPU still share the device's compute resources. A vLLM `gpu_memory_utilization` value of `0.40` is a per-instance VRAM budget, not a guarantee of 40% compute or an enforced GPU-utilization limit.
+Two replicas on one GPU share device compute and VRAM. A vLLM `gpu_memory_utilization` value of `0.40` configures the per-instance VRAM budget. Board watts and joules are measured separately to evaluate energy use.
 
 ## 4. Current architecture
 
 ```mermaid
 flowchart LR
-    C[Clients / benchmark generator] --> R[KubeAI router]
-    R --> A[vLLM replica A]
-    R --> B[vLLM replica B]
-    A --> G[Shared NVIDIA GPU]
+    H[Host benchmark and saved results] -->|Port-forward| R
+    subgraph K[Minikube]
+        R[KubeAI router] --> A[vLLM Pod A]
+        R --> B[vLLM Pod B]
+        A -.->|Queue and KV cache| R
+        B -.->|Queue and KV cache| R
+    end
+    A --> G[One physical NVIDIA GPU]
     B --> G
-    A -. Queue, running requests, KV cache .-> R
-    B -. Queue, running requests, KV cache .-> R
-    R --> D[Dashboard and saved benchmark artifacts]
-    G -. Local utilization, VRAM and power samples .-> D
-    R -. Exposed metrics .-> P[Optional Prometheus]
-    A -. Exposed metrics .-> P
-    B -. Exposed metrics .-> P
+    G -.->|Utilization, VRAM and board power| H
 ```
 
 The router exposes an OpenAI-compatible inference interface and forwards JSON or streaming responses. Before selection, it checks endpoint health, model compatibility and the requested output budget. The serving backend remains responsible for full prompt/context validation.
 
-The dashboard configures serving URLs, tests connections, starts one benchmark job at a time and displays saved comparisons. Editing an endpoint does not deploy a model or allocate a GPU. A cloud deployment can be connected through its reachable serving URL, but local GPU sampling does not measure remote GPUs.
+The cluster dashboard shows ready Pods discovered through EndpointSlices. The host dashboard runs benchmark jobs, forwards traffic to the cluster and saves results alongside physical GPU samples. The CLI can send traffic straight to the forwarded cluster router to record the Pod selected for each request. [Minikube architecture and setup](deploy/kubernetes/GUIDE.md)
 
 The current router polls vLLM directly for routing signals. Prometheus is optional observation infrastructure, not a required intermediary in the decision path. Physical-memory routing signals require a separately configured exporter.
 
@@ -79,7 +78,7 @@ flowchart LR
     F --> T
 ```
 
-The future manager should consider sustained demand, available capacity, startup time and service targets. Cooldown and hysteresis would help avoid repeated scale-up/scale-down oscillation. These are design goals, not implemented control behavior.
+The planned manager should consider sustained demand, available capacity, startup time and service targets. A representative test starts with one replica on GPU A, adds a replica on GPU B when demand warrants it, and measures the transition until the new replica is ready. It can then evaluate when to remove the second replica as demand falls. A stabilization interval would help avoid repeated changes during short bursts.
 
 ## 5. Routing algorithms
 
@@ -136,7 +135,14 @@ Two workload modes answer different questions:
 - **Closed-loop workers:** each worker sends another request after its previous request finishes. This measures throughput at a selected concurrency; faster policies can complete more requests.
 - **Fixed-arrival traces:** requests have predefined arrival times. This supports comparisons under the same external demand, including queue growth and overload behavior.
 
-The results below come from closed-loop experiments. They do not use an identical fixed request count per policy.
+The reported 15 November routing campaign used closed-loop workloads. The next replica-count experiment uses fixed arrival times to hold offered demand constant across configurations.
+
+| Planned comparison | Decision evaluated |
+| --- | --- |
+| `1 × 0.40` versus `2 × 0.40` on one GPU | Whether adding an instance with the same per-instance budget helps under the same offered load |
+| `1 × 0.80` versus `2 × 0.40` on one GPU, if the single-instance setting is stable | Whether one or two instances serve better at the same nominal total VRAM budget |
+| Three routing policies with two fixed replicas | Whether queue and KV-cache signals improve service over Round robin and Capacity |
+| One active physical GPU versus two | When scale-out on a separate GPU improves latency, reliability or goodput enough to justify its energy or cost |
 
 ### Recorded hardware protocol
 
@@ -165,6 +171,7 @@ The missing deployment provenance makes this an **exploratory comparison**. Late
 | Metric | Interpretation |
 | --- | --- |
 | Completed requests/s | Delivered protocol completions divided by measured duration, including drain |
+| Goodput | Successful requests that meet the chosen per-request latency targets divided by measured duration. Derive this from `requests.csv` for the planned study. |
 | P50 / P95 latency | Median / 95th percentile of completed-request latency |
 | TTFT P95 | 95th percentile of time until the first generated streaming content |
 | Failures and drops | Request failures and requests rejected by client dispatch limits |
@@ -182,7 +189,7 @@ Dashboard bars show means of per-run values; dots show individual runs. A mean P
 
 ## 8. Preliminary results
 
-The following values are means across three runs per policy and match the dashboard comparison.
+The following values are means across three runs per policy from the exploratory 15 November shared-GPU routing campaign outside Minikube.
 
 | Policy | Throughput (req/s) | P95 latency (ms) | TTFT P95 (ms) | Mean GPU power (W) | Energy/request (J) | J/1000 output tokens |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -216,6 +223,8 @@ Use the throughput and energy-per-request graphs together. Label the units, repe
 
 The [progress report](docs/PROGRESS.md#evidence-locations) links all nine raw summaries and records the source/input hashes. Each run directory contains the manifest, exact inputs, request CSV and raw telemetry. The dashboard comparison group begins `6d82d7fc`.
 
+The 29 November Minikube checkpoint verified two healthy vLLM Pods sharing one physical GPU. Three earlier `1 × 0.75` closed-loop runs completed 2,165 requests with zero errors or drops. Those runs establish a single-replica baseline for their measurement path. The new fixed-arrival capacity experiment is pending. [Minikube results](docs/PROGRESS.md#live-minikube-gpu-checkpoint)
+
 Raw results are local and ignored by version control by default. Share complete run directories with the report when reproducible evidence is needed; a fresh checkout may not include them.
 
 ## 9. Interpretation and limitations
@@ -244,9 +253,9 @@ The main limits are:
 | Dashboard | Saved comparison contexts, individual-run inspection and six interactive performance/energy charts |
 | Energy analysis | Coverage-aware integration, per-device accounting and normalized metrics |
 | Placement | First-fit/best-fit recommendations and optional Kubernetes Pod generation |
-| Deployment support | Local Python, Docker/Compose profiles and Kubernetes discovery/templates |
+| Deployment support | Local Python, Docker/Compose and live Minikube with EndpointSlice discovery and two vLLM Pods on a shared GPU |
 
-The placement tool does not apply cluster changes or reserve live capacity. A live Kubernetes GPU rollout has not been validated in the recorded work. The existing code verification checkpoint is 128 unit/integration tests plus JavaScript syntax validation; those tests use CPU emulators and mocked NVIDIA readings.
+Placement recommendations are advisory. The existing code verification checkpoint is 128 unit/integration tests plus JavaScript syntax validation using CPU emulators and mocked NVIDIA readings. The live Minikube GPU rollout provides deployment evidence on one physical RTX 4070.
 
 ## 11. Next steps and expected deliverables
 
@@ -254,13 +263,11 @@ The placement tool does not apply cluster changes or reserve live capacity. A li
 | --- | --- | --- |
 | 1 | Freeze deployment provenance and benchmark controls | Actual image/model revisions, serving flags, hardware identity, input hashes and direct per-replica warm-up |
 | 2 | Define service and output-quality requirements | Agreed P95/TTFT limits, acceptable failure/drop rates and truncation interpretation |
-| 3 | Measure the operating frontier | Fixed-arrival steady/burst tests across rates, seeds and output lengths; saturation and energy curves |
-| 4 | Calibrate and isolate routing signals | Measured service/capacity coefficients and controlled variants removing individual score terms |
-| 5 | Evaluate replica count and physical GPU scaling | Comparable one/two-replica experiments, followed by independent GPU or cloud tests |
-| 6 | Validate placement on a real testbed | Fresh inventory and compatible allocation recommendations checked against actual deployments |
-| 7 | Introduce replica-management recommendations | Observable maintain/add/remove decisions with cooldown, hysteresis and startup-time handling |
-| 8 | Evaluate automatic actuation | Controlled scale-out/scale-in experiments after recommendations are validated |
-| 9 | Define scoring if needed | Transparent, versioned criteria based on comparable complete measurements; currently deferred |
+| 3 | Compare one and two replicas on the shared GPU | `1 × 0.40` and `2 × 0.40` under steady and burst traces, with optional `1 × 0.80` control |
+| 4 | Compare routing policies with the fleet fixed | Repeated trials with per-Pod request data and an external-router baseline in a follow-up campaign |
+| 5 | Scale across two physical GPUs | Change in service, startup delay, failures during transition, energy and billed resource time on a cloud testbed |
+| 6 | Validate replica-management recommendations and placement | Keep, add or remove decisions based on sustained demand, service targets, startup time and fresh capacity inventory |
+| 7 | Evaluate automatic actuation | Controlled scale-out and scale-in after recommendations are validated |
 
 Success means a reproducible evaluation and defensible decisions about performance, energy and resource allocation. It does not require every workload to favor KubeAI.
 
@@ -286,4 +293,4 @@ The main implementation uses Python 3.11+ with standard-library runtime dependen
 
 KubeAI provides a working platform for comparing inference routing policies with performance and GPU-energy measurements. Its preliminary shared-GPU campaign observed higher throughput and lower energy per completed request for KubeAI than Round robin, within a limited exploratory setting.
 
-The next research stage is to establish reproducible deployment conditions, measure saturation under controlled external demand and validate the signals behind routing decisions. Those measurements will support future replica-count and placement decisions, followed by carefully evaluated automation.
+The next stage measures when a second vLLM replica helps on a shared GPU. The following stage tests when capacity on a second physical GPU improves service enough to justify its energy or cost. These measurements will support replica-count and placement recommendations, followed by evaluated automation.

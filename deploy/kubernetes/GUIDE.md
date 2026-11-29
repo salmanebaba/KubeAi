@@ -162,9 +162,41 @@ Open the [benchmark dashboard](http://127.0.0.1:18081/). Its `minikube-router` r
 
 Board-power and energy figures cover the whole physical GPU. The host measurements include the local relay and port-forward in the latency path. The host dashboard records `minikube-router` as the selected endpoint. For cluster Pod activity, inspect `/metrics` on port `18080` and compare the per-Pod counters before and after a run.
 
+### Measure shared GPU capacity
+
+The capacity experiment asks when a second replica helps on the GPU already available. Use one cluster policy throughout. The example uses `kubeai`. In [replicas.yaml](replicas.yaml), set `spec.replicas: 1` and `--gpu-memory-utilization` to `"0.40"`. Apply the Kustomization, wait for a ready Pod, and verify the active policy and endpoint count through `18080`. The recorded `1 × 0.75` dashboard baseline used closed-loop traffic. This experiment starts at `1 × 0.40` and uses fixed arrival times.
+
+```bash
+minikube -p kubeai-lab kubectl -- apply -k deploy/kubernetes
+minikube -p kubeai-lab kubectl -- -n kubeai \
+  rollout status deployment/kubeai-emulator --timeout=5m
+curl -fsS http://127.0.0.1:18080/api/state | python3 -m json.tool
+```
+
+Use a saved trace so both configurations receive the same requests at the same scheduled times. This command creates a pilot trace. Use new filenames for other offered rates, `burst` traces or seeds. Replay every chosen file in every configuration.
+
+```bash
+CAPACITY_TRACE=results/k8s-vllm/workloads/steady-r20-seed42.jsonl
+python3 -m kubeai trace --output "$CAPACITY_TRACE" \
+  --requests 600 --rate 20 --scenario steady --seed 42
+
+CAPACITY_VARIANT=1x040
+python3 -m kubeai benchmark --url http://127.0.0.1:18080 \
+  --trace "$CAPACITY_TRACE" --environment hardware --policy kubeai --gpu --warmup 2 \
+  --model-revision c1899de289a04d12100db370d81485cdf75e47ca \
+  --image-digest vllm/vllm-openai@sha256:c1c9f6fd5c109ba7f0546a59f5b2f15fb87f64c77782e90a27b648b42a8e67c3 \
+  --output "results/k8s-vllm/capacity/$CAPACITY_VARIANT"
+```
+
+Set `spec.replicas: 2`, reapply, and confirm two healthy vLLM Pods. Replay the same trace with `CAPACITY_VARIANT=2x040`. Match the model, request path, client limits and per-replica warm-up. If `1 × 0.80` is stable, run a third configuration to compare one instance with two at the same nominal total VRAM budget. Return to one ready Pod before rolling out a different memory budget. `0.40` and `0.80` are vLLM VRAM settings. Both Pod setups measure power on the same physical board.
+
+Set latency and reliability targets before the comparison. Repeat runs and inspect `requests.csv` and `summary.json`. Use scheduled TTFT and scheduled end-to-end latency to calculate requests completed within target per second. Report P95, errors, drops, token-limited outputs and energy per unit of work. Record the live vLLM flags and Pod count with each set of runs. [Acceptance criteria](../../docs/PROGRESS.md#next-steps-and-acceptance-criteria)
+
+After the steady-configuration runs, use a separate rising-load replay to measure manual scale-out. Record the time when the second Pod is requested and when it becomes ready, then inspect delays and failures during that interval. Treat this run as a transition experiment with a changing Pod set.
+
 ### Compare policies inside the cluster
 
-Set the top-level `policy` in [router.json](router.json) to `round_robin`, `capacity` or `kubeai`. Apply the Kustomization between runs and verify the new policy through the cluster API before sending traffic. ConfigMap projection may take time.
+Keep two ready vLLM Pods at `0.40` each and replay the same traces for all policies. Set the top-level `policy` in [router.json](router.json) to `round_robin`, `capacity` or `kubeai`. Apply the Kustomization between runs and verify the new policy through the cluster API before sending traffic. ConfigMap projection may take time.
 
 ```bash
 minikube -p kubeai-lab kubectl -- apply -k deploy/kubernetes
@@ -175,12 +207,12 @@ curl -fsS http://127.0.0.1:18080/api/state \
 The selector on `18081` changes the host router’s policy and the run label. To measure cluster routing and retain the selected Pod in the request CSV, use the CLI directly against `18080` for every policy in the comparison. Use the policy verified above and the pinned provenance values.
 
 ```bash
+CAPACITY_TRACE=results/k8s-vllm/workloads/steady-r20-seed42.jsonl
 python3 -m kubeai benchmark --url http://127.0.0.1:18080 \
-  --environment hardware --policy kubeai --gpu --model Qwen/Qwen3-0.6B \
+  --trace "$CAPACITY_TRACE" --environment hardware --policy kubeai --gpu --warmup 2 \
   --model-revision c1899de289a04d12100db370d81485cdf75e47ca \
   --image-digest vllm/vllm-openai@sha256:c1c9f6fd5c109ba7f0546a59f5b2f15fb87f64c77782e90a27b648b42a8e67c3 \
-  --concurrency 4 --duration 30 --seed 42 --warmup 2 \
-  --output results/k8s-vllm/cli
+  --output results/k8s-vllm/routing
 ```
 
 For controlled comparisons, record the actual cluster policy, Pod set, vLLM flags and workload each time. Keep the same request path across runs. The results viewer requires a separately controlled fleet for comparisons with dynamic discovery. Use the CLI artifacts for analysis. [Measurement rules](../../README.md#measurement-rules-and-limits)

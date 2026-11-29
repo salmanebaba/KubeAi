@@ -4,7 +4,7 @@ Snapshot dated **29 November 2026**. This document records completed work, the e
 
 ## Where the project stands
 
-KubeAI is a working research prototype with real-model routing and local GPU measurements. The current stage is **experimental validation of routing and measurement**. A production orchestration service, automatic replica lifecycle and multi-GPU efficiency have not been demonstrated.
+KubeAI is a working research prototype with real-model routing and local GPU measurements. The goal is to meet latency and reliability targets as demand changes while using GPU resources and energy efficiently. The current stage measures routing and prepares a controlled study of replica capacity on one GPU. Physical GPU scale-out and automatic replica management are later stages.
 
 | Workstream | Completed work | Verification boundary |
 | --- | --- | --- |
@@ -66,7 +66,7 @@ On 29 November, three runs went through both routers to one vLLM Pod on the RTX 
 
 All **2,165** requests completed with zero errors or drops. **1,937** completions reached the output-token limit. All three runs had full power-sample coverage under the integration rule. With a single backend, treat these as baseline repetitions for this measurement path. The host policy control does not change the cluster policy. [KubeAI run](../results/k8s-vllm/dashboard-benchmarks/20261129T165125-3b444ea3/20261129T165125-kubeai-04a25775/summary.json) · [Capacity run](../results/k8s-vllm/dashboard-benchmarks/20261129T165428-b0714fbd/20261129T165428-capacity-bdb06a8e/summary.json) · [Round robin run](../results/k8s-vllm/dashboard-benchmarks/20261129T165505-3ad32721/20261129T165505-round_robin-e29573be/summary.json)
 
-The earlier run `20261129T161520-kubeai-77836867` reached two emulator Pods while the GPU rollout was pending. Its manually selected `hardware` label and idle-board power readings are excluded from the hardware evidence. The two-vLLM topology has been verified live. A controlled two-replica Minikube benchmark remains pending. Run artifacts under `results/` are local to the machine that produced them.
+The earlier run `20261129T161520-kubeai-77836867` reached two emulator Pods while the GPU rollout was pending. Its manually selected `hardware` label and idle-board power readings are excluded from the hardware evidence. The two-vLLM topology has been verified live. The planned `1 × 0.40` versus `2 × 0.40` fixed-arrival comparison is pending. The recorded runs above used `1 × 0.75` and closed-loop traffic. Run artifacts under `results/` are local to the machine that produced them.
 
 ## Hardware campaign: three policies × three repeats
 
@@ -165,18 +165,14 @@ Additional limits:
 
 ## Next steps and acceptance criteria
 
-Work through these one experimental step at a time:
+1. **Define service targets and freeze the protocol.** Choose per-request limits for time to first token and end-to-end latency, acceptable failure and drop rates, and how to count token-limited outputs. Record the model and image revisions, serving flags, hardware, driver, trace hashes and per-replica warm-up.
+2. **Find when a second local replica helps.** Replay identical steady and burst traces at increasing offered rates against `1 × 0.40` and `2 × 0.40` with one cluster routing policy. Add `1 × 0.80` if stable to compare a single instance with two at a comparable nominal total budget. Report the highest tested load each configuration can sustain while meeting the service targets, alongside its energy per unit of work. Then replay a rising workload and start the second Pod manually to measure the transition on the shared GPU.
+3. **Measure the routing contribution.** Fix both vLLM Pods at `0.40` each. Compare Round robin, Capacity and KubeAI on the same traces, with repeated runs and rotated policy order. Send traffic directly through the forwarded cluster router and retain per-Pod request data. An external inference router and variants of the KubeAI score can then provide stronger baselines and help isolate the contribution of each signal.
+4. **Validate capacity on separate GPUs.** Start with a replica on GPU A. Compare it with a same-model replica on each of two independent GPUs under the same offered traffic, then measure a scale-out during sustained demand. Record time from the scale decision to the second replica becoming ready, service failures or delays during the transition, board energy across both GPUs, and billed resource time when using a cloud testbed. Two identical GPU-backed EC2 instances are a candidate environment.
+5. **Turn measurements into replica decisions.** Recommend when to keep, add or remove a replica using sustained queue pressure, service targets, available VRAM and startup time. Evaluate a stabilization interval before scale-in and validate the recommendations before enabling automatic actuation.
+6. **Present the evidence.** Plot throughput or goodput, tail latency and energy with individual run points. Show failures, drops and token limits. Label the measured shared-GPU configuration and the planned independent-GPU comparison in the poster.
 
-1. **Freeze the serving protocol.** Record actual model/image revisions, serving flags, device/driver identity, input hashes and per-replica warm-up. Preserve historical missing metadata instead of inventing it.
-2. **Define quality-of-service criteria before the next campaign.** Agree acceptable P95/TTFT, failure/drop rates and how output truncation is interpreted. No production SLO has been selected.
-3. **Measure the operating frontier.** Replay fixed-arrival steady/burst workloads across rates, seeds and lengths; retain failure/queue/latency/energy behavior near saturation.
-4. **Calibrate and isolate signals.** Measure service/capacity estimates and compare controlled KubeAI variants to identify the contribution of load, KV and optional physical-memory terms.
-5. **Evaluate replica count and placement.** Compare one and two vLLM Pods in Minikube under a controlled resource budget and the same request path. Then compare the three cluster policies with two healthy Pods and retain per-Pod request data. Validate independent GPUs and multi-node placement in a later campaign.
-6. **Add lifecycle decisions after measurement.** Start with observable recommendations for maintaining/adding/removing replicas, with fresh capacity checks, cooldown and hysteresis; validate before automatic actuation.
-7. **Define evaluation scoring only after its criteria are explicit.** Keep any future score versioned, transparent and conditional on complete comparable measurements. Scoring is currently deferred.
-8. **Finish communication artifacts.** Export readable preliminary performance/energy figures and a target-architecture diagram for the scientific poster.
-
-Success is a reproducible prototype and a defensible account of where a policy helps, where it does not and why. No fixed improvement percentage is promised outside the measured configuration.
+Derive **goodput** as successful requests meeting the chosen per-request latency targets divided by the measured run duration. Use scheduled latency and scheduled TTFT for fixed-arrival traces so client dispatch delay counts toward the deadline. The current benchmark saves these timings in `requests.csv`. Report completed requests/s, P95 latency, TTFT P95, failures, drops and truncation alongside goodput. Report board joules and energy per completed request or per 1,000 output tokens, with the power-coverage percentage. Keep billed cloud cost separate from measured device energy. [Minikube capacity procedure](../deploy/kubernetes/GUIDE.md#measure-shared-gpu-capacity)
 
 ## Documentation consolidation
 

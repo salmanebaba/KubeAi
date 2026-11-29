@@ -7,7 +7,9 @@
 3. In the [host benchmark dashboard](http://127.0.0.1:18081/), choose **Hardware**, **4 workers** and **30 seconds**. Enable local GPU sampling and click **Run benchmark**. The single endpoint shown here is the cluster router that distributes requests to the Pods.
 4. Open **Recorded runs → Inspect** to show throughput, time to first token and measured GPU energy. The power measurements cover the physical GPU. Inspect the cluster's `/metrics` on `18080` to see request counts for each Pod.
 
-Use the [comparison procedure](../deploy/kubernetes/GUIDE.md#compare-policies-inside-the-cluster) to demonstrate changes in cluster routing policy. The [progress report](PROGRESS.md#live-minikube-gpu-checkpoint) records the completed single-replica baseline and the live two-replica deployment.
+For a capacity demonstration, replay one trace with `1 × 0.40` and `2 × 0.40` on the same GPU. Keep the cluster policy fixed and inspect latency, failures and board energy. To demonstrate routing, keep both Pods ready and change the cluster policy. [Shared-GPU capacity procedure](../deploy/kubernetes/GUIDE.md#measure-shared-gpu-capacity) · [Routing comparison](../deploy/kubernetes/GUIDE.md#compare-policies-inside-the-cluster)
+
+The progress report records the earlier `1 × 0.75` single-replica baseline and the live two-replica deployment. The controlled capacity comparison and the independent-GPU scale-out study are planned. [Current results](PROGRESS.md#live-minikube-gpu-checkpoint)
 
 ## Five-minute CPU demonstration
 

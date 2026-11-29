@@ -2,7 +2,7 @@
 
 KubeAI is a research prototype for routing LLM inference requests and measuring their latency, throughput and GPU energy. It exposes an OpenAI-compatible chat API, discovers ready vLLM Pods in Kubernetes and selects a replica for each request. The benchmark runner records request outcomes and can sample the physical NVIDIA GPU on the host.
 
-**Research question:** can telemetry-informed routing and replica management improve delivered performance and energy efficiency while respecting latency, reliability and GPU-capacity constraints?
+**Research question.** Can telemetry-informed routing and replica management improve delivered performance and energy efficiency while respecting latency, reliability and GPU-capacity constraints?
 
 vLLM serves the model. Kubernetes manages Pods and GPU allocations. KubeAI compares routing policies and provides a placement recommendation CLI. Replica counts and GPU sharing are configured manually in the current lab.
 
@@ -11,9 +11,21 @@ vLLM serves the model. Kubernetes manages Pods and GPU allocations. KubeAI compa
 - **Demonstration:** [real GPU walkthrough and CPU demo](docs/DEMO.md).
 - **Earlier emulator evaluation:** [historical technical report](docs/TECHNICAL_REPORT.md).
 
+## Objective and evaluation plan
+
+An inference service starts with enough capacity to meet its latency and reliability targets at low demand. As demand rises, KubeAI studies when to keep the current configuration, add a replica on a shared GPU, or place the next replica on a second physical GPU. When demand falls, the long-term objective is to release capacity while maintaining those targets. The routing policy chooses an eligible replica for each request. The capacity decision determines how many replicas to run and where to place them.
+
+| Experiment | Question | Planned change |
+| --- | --- | --- |
+| Local replica count | When does a second instance help on one shared GPU? | Replay the same traces with one vLLM replica at `0.40` and two at `0.40` each. Add one at `0.80` if stable to compare configurations with the same nominal total VRAM budget. |
+| Local routing | How much do vLLM queue and cache signals help? | Keep both replicas and the workload fixed. Compare Round robin, Capacity and KubeAI using the policy of the cluster router. |
+| Physical GPU scale-out | When does a second physical GPU justify its energy or cost? | Compare one and two active replicas on independent GPUs, then measure the transition from sustained load to a second ready replica. Two identical GPU-backed EC2 instances are one candidate testbed. |
+
+The vLLM memory fraction configures the per-instance VRAM budget. Two `0.40` instances have a nominal combined budget of `0.80` and share the board’s compute. Measure board energy and requests that finish within the latency target on the same workload to evaluate efficiency. [Local benchmark procedure](deploy/kubernetes/GUIDE.md#measure-shared-gpu-capacity) · [Milestones and acceptance criteria](docs/PROGRESS.md#next-steps-and-acceptance-criteria)
+
 ## Scope and current checkpoint
 
-The long-term objective is to serve a required workload with acceptable response times using GPU resources and energy efficiently, and to determine when replicas should be maintained, added, removed or placed elsewhere.
+The current prototype routes requests, discovers ready Pods and records local hardware measurements. Replica count and GPU sharing are operator-controlled. A measured capacity recommendation, live multi-GPU evaluation and automatic scale-out and scale-in are planned.
 
 | Area | Current implementation | Remaining work |
 | --- | --- | --- |
@@ -24,7 +36,7 @@ The long-term objective is to serve a required workload with acceptable response
 | Placement | First-fit/best-fit recommendations and optional Kubernetes Pod generation | Live placement validation and coordination with changing allocations |
 | Kubernetes deployment | Live Minikube lab with EndpointSlice discovery, real vLLM Pods, persistent model cache and NVIDIA time-slicing | Controlled replica-count experiments, automatic scaling and multi-node placement |
 
-**Checkpoint — 29 November 2026.** Minikube serves `Qwen/Qwen3-0.6B` through two healthy vLLM Pods sharing one RTX 4070 Laptop GPU. Three earlier single-replica Minikube runs recorded 2,165 completed requests with zero errors or drops. Those runs establish a single-replica baseline for the host-dashboard path. The controlled comparison with two replicas is the next experiment. [Minikube evidence](docs/PROGRESS.md#live-minikube-gpu-checkpoint)
+**Checkpoint — 29 November 2026.** Minikube serves `Qwen/Qwen3-0.6B` through two healthy vLLM Pods sharing one RTX 4070 Laptop GPU. Three earlier single-replica runs at `0.75` recorded 2,165 completed requests with zero errors or drops. Those runs are a closed-loop baseline for the host-dashboard path. The controlled fixed-arrival comparison starting at `1 × 0.40` is the next experiment. [Minikube evidence](docs/PROGRESS.md#live-minikube-gpu-checkpoint)
 
 The **15 November 2026** exploratory hardware campaign compared all three policies with three repeats each, six workers and two vLLM instances sharing one RTX 4070 Laptop GPU outside Minikube. It recorded 5,589 completed requests with zero errors or drops. The run manifests lack model-revision and serving-image provenance. [Exploratory hardware campaign](docs/PROGRESS.md#hardware-campaign-three-policies--three-repeats)
 
@@ -212,7 +224,7 @@ curl -fsS http://127.0.0.1:8002/v1/models
 python3 -m kubeai router --config config/vllm-shared.json --results results --port 8080
 ```
 
-Open **http://127.0.0.1:8080** and verify both replicas. The two `0.40` settings are per-instance **VRAM budgets**, not 40% compute isolation, an 80% GPU-utilization cap or two independent GPUs.
+Open **http://127.0.0.1:8080** and verify both replicas. Each `0.40` sets a per-instance VRAM budget. Both instances share GPU compute, and board-power sampling measures the whole device.
 
 `compose.gpu.yaml` also contains a separate single-server profile on port 8000 using a `0.75` memory budget. `docker compose -f compose.gpu.yaml up -d --wait` starts that profile and Prometheus; it is not the shared-GPU launch sequence above.
 
