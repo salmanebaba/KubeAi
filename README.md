@@ -1,15 +1,14 @@
 # KubeAI
 
-Adaptive inference routing and GPU resource orchestration: a research prototype for serving large language models under resource constraints.
+KubeAI is a research prototype for routing LLM inference requests and measuring their latency, throughput and GPU energy. It exposes an OpenAI-compatible chat API, discovers ready vLLM Pods in Kubernetes and selects a replica for each request. The benchmark runner records request outcomes and can sample the physical NVIDIA GPU on the host.
 
 **Research question:** can telemetry-informed routing and replica management improve delivered performance and energy efficiency while respecting latency, reliability and GPU-capacity constraints?
 
-This project develops and evaluates orchestration policies. vLLM is the model-serving backend; monitoring and the dashboard support experiments.
+vLLM serves the model. Kubernetes manages Pods and GPU allocations. KubeAI compares routing policies and provides a placement recommendation CLI. Replica counts and GPU sharing are configured manually in the current lab.
 
-- **Start here:** setup and usage are documented below.
+- **Run on Minikube:** [first setup](deploy/kubernetes/GUIDE.md#first-setup) or [restart an existing lab](deploy/kubernetes/GUIDE.md#stop-and-restart).
 - **Progress and evidence:** [docs/PROGRESS.md](docs/PROGRESS.md).
-- **Demonstration:** [docs/DEMO.md](docs/DEMO.md).
-- **Kubernetes:** [deployment guide](deploy/kubernetes/GUIDE.md).
+- **Demonstration:** [real GPU walkthrough and CPU demo](docs/DEMO.md).
 - **Earlier emulator evaluation:** [historical technical report](docs/TECHNICAL_REPORT.md).
 
 ## Scope and current checkpoint
@@ -23,11 +22,26 @@ The long-term objective is to serve a required workload with acceptable response
 | Energy | Optional GPU utilization, VRAM and board-power samples; coverage-aware gross energy estimates | Independent validation and remote/multi-GPU measurement |
 | Dashboard | Endpoint editing, connection tests, one background benchmark at a time, saved comparisons and six interactive charts | Further research views as needed; no overall evaluation score is implemented |
 | Placement | First-fit/best-fit recommendations and optional Kubernetes Pod generation | Live placement validation and coordination with changing allocations |
-| Replica lifecycle | Manually deployed replicas; discovery support and deployment templates | Automatic replica-count decisions, scale-in/scale-out and GPU provisioning |
+| Kubernetes deployment | Live Minikube lab with EndpointSlice discovery, real vLLM Pods, persistent model cache and NVIDIA time-slicing | Controlled replica-count experiments, automatic scaling and multi-node placement |
 
-**Checkpoint — 15 November 2026:** a local hardware campaign compared all three policies with three repeats each, six workers, 30-second measurement targets and two vLLM replicas sharing one RTX 4070 Laptop GPU. All 5,589 recorded requests completed at the protocol level, with no request failures or client drops. These are **exploratory** results: model revision and serving-image provenance were not recorded in those run manifests. See the [progress report](docs/PROGRESS.md) for metrics, raw-artifact links and limitations.
+**Checkpoint — 29 November 2026.** Minikube serves `Qwen/Qwen3-0.6B` through two healthy vLLM Pods sharing one RTX 4070 Laptop GPU. Three earlier single-replica Minikube runs recorded 2,165 completed requests with zero errors or drops. Those runs establish a single-replica baseline for the host-dashboard path. The controlled comparison with two replicas is the next experiment. [Minikube evidence](docs/PROGRESS.md#live-minikube-gpu-checkpoint)
 
-The current code checks comprise **128 unit/integration tests** and a JavaScript syntax check. Current evidence does not establish general superiority, production readiness, fewer required GPUs or automatic scaling.
+The **15 November 2026** exploratory hardware campaign compared all three policies with three repeats each, six workers and two vLLM instances sharing one RTX 4070 Laptop GPU outside Minikube. It recorded 5,589 completed requests with zero errors or drops. The run manifests lack model-revision and serving-image provenance. [Exploratory hardware campaign](docs/PROGRESS.md#hardware-campaign-three-policies--three-repeats)
+
+The code checks comprise **128 unit/integration tests** and a JavaScript syntax check. Further experiments are needed to evaluate policy benefits across loads, topologies and hardware.
+
+## Run on Minikube
+
+For a fresh machine or profile, follow the [first setup](deploy/kubernetes/GUIDE.md#first-setup). It starts the GPU-enabled `kubeai-lab` profile, loads the pinned vLLM image, configures two slots on one physical GPU and deploys KubeAI, vLLM and Prometheus.
+
+For an existing lab, start the same profile with `minikube start -p kubeai-lab`, then relaunch the port-forward and the benchmark router in two terminals. [Stop and restart commands](deploy/kubernetes/GUIDE.md#stop-and-restart)
+
+| Page | Use |
+| --- | --- |
+| `http://127.0.0.1:18080/` | Cluster dashboard with discovered vLLM Pods, active cluster policy and per-Pod metrics |
+| `http://127.0.0.1:18081/` | Host dashboard for launching benchmarks and sampling GPU utilization, VRAM and power |
+
+The host dashboard sends requests through port `18080`. Its single endpoint represents the in-cluster KubeAI router, which chooses a vLLM Pod for each request. Change the policy in `deploy/kubernetes/router.json` when comparing cluster routing policies. [Benchmark and policy controls](deploy/kubernetes/GUIDE.md#run-a-hardware-benchmark)
 
 ## How routing works
 
@@ -63,7 +77,8 @@ Choose the CPU-only setup or the real-vLLM setup; both use the same router and d
 | --- | --- |
 | Python 3.11+ | Router, emulators, benchmark and placement CLI; no third-party Python runtime dependencies |
 | Node.js and Make | The complete `make test` check; the dashboard itself needs no Node build |
-| Docker Engine and Compose plugin | Container examples and the supplied vLLM setup |
+| Docker Engine and Compose plugin | Container examples and the standalone vLLM setup |
+| Minikube with the Docker driver on Linux | The local Kubernetes GPU lab |
 | Working NVIDIA driver and NVIDIA Container Toolkit | GPU access inside vLLM containers |
 | Network access and disk space | Downloading container images and model weights on a fresh machine |
 
@@ -209,6 +224,8 @@ Credentials are supplied through server-side environment variables named by `api
 
 ## Run benchmarks from the dashboard
 
+For Minikube, open the **host** dashboard on port `18081` and follow the [Kubernetes benchmark instructions](deploy/kubernetes/GUIDE.md#run-a-hardware-benchmark). The generic instructions below apply to the router that runs the benchmark job. Its policy selector controls that router process.
+
 1. Use a healthy dedicated fleet and apply/discard endpoint drafts first.
 2. Select **Emulator** or **Hardware** to describe the actual endpoints. The label does not switch servers.
 3. Choose a model and one routing policy.
@@ -351,7 +368,7 @@ For live recommendations, use fresh inventory with real node names, whole-GPU al
 
 `--pod-output` can generate a Pod when supplied with a verified image digest and model revision. The CLI never applies a cluster change or reserves live capacity. Automatic scale-out, scale-in, node provisioning and multi-GPU efficiency remain future work.
 
-See [deploy/kubernetes/GUIDE.md](deploy/kubernetes/GUIDE.md) for discovery, deployment templates, persistent Prometheus and GPU-serving prerequisites. Live Kubernetes rollout was not validated in the recorded work.
+The live Minikube lab uses a manually configured replica count and two slots on one physical GPU. Its deployment guide covers EndpointSlice discovery, model and Prometheus storage, and GPU-sharing setup. [Kubernetes deployment guide](deploy/kubernetes/GUIDE.md)
 
 ## API overview
 
@@ -376,7 +393,7 @@ config/                    Local, shared-GPU, Docker and synthetic-inventory exa
 compose.yaml               CPU emulator/container profile
 compose.gpu.yaml           Pinned single-vLLM profile; reusable for explicit shared-GPU runs
 monitoring/                Prometheus scrape configurations
-deploy/kubernetes/         Cluster templates and GUIDE.md
+deploy/kubernetes/         GPU-backed Minikube manifests and setup/restart guide
 results/                   Local generated artifacts; ignored by default
 bench/                     Preserved early baseline scripts, payload and CSV
 docs/PROGRESS.md            Current milestones, hardware evidence and next steps

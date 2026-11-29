@@ -1,6 +1,6 @@
 # KubeAI — progress and evidence
 
-Snapshot: **15 November 2026**. This document records completed work, the evidence behind it and the next research steps. Setup instructions and project scope live in the single [main README](../README.md).
+Snapshot dated **29 November 2026**. This document records completed work, the evidence behind it and the next research steps. Project scope and setup instructions are in the [README](../README.md) and [Minikube guide](../deploy/kubernetes/GUIDE.md).
 
 ## Where the project stands
 
@@ -16,7 +16,7 @@ KubeAI is a working research prototype with real-model routing and local GPU mea
 | Visual comparison | Six charts with policy means/per-run dots; detailed tables remain available; outcome counts stay visible | Data/unit checks completed; browser appearance reviewed through the local UI |
 | GPU energy | Board-power samples, boundary-aware integration, per-UUID totals, coverage and normalized energy | Gross local GPU estimates, not system-wide or per-replica energy |
 | Placement | First-fit/best-fit recommendation and optional Pod manifest generation | Synthetic inventory checks; no automatic cluster writes or live reservations |
-| Deployment | Docker/Compose profiles and Kubernetes discovery/manifests | Historical container verification and local rendering; no recorded live Kubernetes GPU rollout |
+| Deployment | Docker/Compose profiles and live Minikube deployment with two vLLM Pods, EndpointSlice discovery, persistent model cache and Prometheus | One physical GPU with NVIDIA time-slicing and a manually configured replica count |
 | Checks | 128 unit/integration tests and JavaScript syntax check passed | Socket tests use temporary CPU emulators; NVIDIA access is mocked |
 | Scientific communication | Poster framing/text aligned with the research question and target architecture | Final publication figures and architecture artwork remain to be prepared |
 
@@ -43,8 +43,30 @@ See [policy.py](../kubeai/policy.py), [placement.py](../kubeai/placement.py) and
 5. Added per-replica analysis and local GPU power/energy estimates; validated calculation behavior with known synthetic power curves and CPU-only integration tests.
 6. Completed the nine-run hardware campaign below with policy-order rotation.
 7. Added six visual comparisons from the existing saved data without rerunning the hardware campaign.
+8. Deployed KubeAI and real vLLM in Minikube, verified GPU inference and recorded three single-replica benchmark runs.
+9. Enabled two shared GPU slots and verified that the live cluster router sees two healthy vLLM Pods on the same GPU.
 
 Earlier single-server and shared-GPU pilots differ in topology and/or measurement path. They do not isolate the effect of adding a second replica. Emulator, direct-server, routed and different-workload results must remain separate.
+
+## Live Minikube GPU checkpoint
+
+The `kubeai-lab` profile runs the KubeAI router, vLLM and Prometheus. The router discovers two healthy `Qwen/Qwen3-0.6B` vLLM Pods through EndpointSlices, which use two time-sliced slots on one RTX 4070 Laptop GPU. Each instance uses the pinned model revision, a 2,048-token context and a `0.40` GPU memory budget. The model cache persists across Pod restarts. [First setup and restart](../deploy/kubernetes/GUIDE.md)
+
+The cluster dashboard is on port `18080`. The benchmark dashboard on port `18081` runs on the host and sends requests through `18080`. Its endpoint and policy label describe the host relay. Cluster routing happens after that hop, and cluster metrics track the Pod that served each request. The GPU samples measure the physical board shared by the Pods.
+
+### Single-replica baseline
+
+On 29 November, three runs went through both routers to one vLLM Pod on the RTX 4070. Each used four closed-loop workers, a 30-second issuance target, seed 42 and two warm-up requests. The single instance used a `0.75` GPU memory budget. Model revision and serving-image fields are `unknown` in the saved run manifests.
+
+| Host dashboard policy label | Completed | Requests/s | P95 (ms) | TTFT P95 (ms) | Mean GPU W | J/completed request |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| KubeAI | 722 | 23.76 | 404.6 | 35.9 | 72.35 | 3.05 |
+| Capacity | 725 | 23.88 | 404.6 | 35.9 | 72.06 | 3.02 |
+| Round robin | 718 | 23.79 | 405.9 | 37.5 | 72.63 | 3.05 |
+
+All **2,165** requests completed with zero errors or drops. **1,937** completions reached the output-token limit. All three runs had full power-sample coverage under the integration rule. With a single backend, treat these as baseline repetitions for this measurement path. The host policy control does not change the cluster policy. [KubeAI run](../results/k8s-vllm/dashboard-benchmarks/20261129T165125-3b444ea3/20261129T165125-kubeai-04a25775/summary.json) · [Capacity run](../results/k8s-vllm/dashboard-benchmarks/20261129T165428-b0714fbd/20261129T165428-capacity-bdb06a8e/summary.json) · [Round robin run](../results/k8s-vllm/dashboard-benchmarks/20261129T165505-3ad32721/20261129T165505-round_robin-e29573be/summary.json)
+
+The earlier run `20261129T161520-kubeai-77836867` reached two emulator Pods while the GPU rollout was pending. Its manually selected `hardware` label and idle-board power readings are excluded from the hardware evidence. The two-vLLM topology has been verified live. A controlled two-replica Minikube benchmark remains pending. Run artifacts under `results/` are local to the machine that produced them.
 
 ## Hardware campaign: three policies × three repeats
 
@@ -149,7 +171,7 @@ Work through these one experimental step at a time:
 2. **Define quality-of-service criteria before the next campaign.** Agree acceptable P95/TTFT, failure/drop rates and how output truncation is interpreted. No production SLO has been selected.
 3. **Measure the operating frontier.** Replay fixed-arrival steady/burst workloads across rates, seeds and lengths; retain failure/queue/latency/energy behavior near saturation.
 4. **Calibrate and isolate signals.** Measure service/capacity estimates and compare controlled KubeAI variants to identify the contribution of load, KV and optional physical-memory terms.
-5. **Evaluate replica count and placement.** Compare one/two replicas under a controlled resource envelope and the same router path; then validate independent GPUs or a cloud/Kubernetes testbed.
+5. **Evaluate replica count and placement.** Compare one and two vLLM Pods in Minikube under a controlled resource budget and the same request path. Then compare the three cluster policies with two healthy Pods and retain per-Pod request data. Validate independent GPUs and multi-node placement in a later campaign.
 6. **Add lifecycle decisions after measurement.** Start with observable recommendations for maintaining/adding/removing replicas, with fresh capacity checks, cooldown and hysteresis; validate before automatic actuation.
 7. **Define evaluation scoring only after its criteria are explicit.** Keep any future score versioned, transparent and conditional on complete comparable measurements. Scoring is currently deferred.
 8. **Finish communication artifacts.** Export readable preliminary performance/energy figures and a target-architecture diagram for the scientific poster.

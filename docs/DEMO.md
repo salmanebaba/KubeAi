@@ -1,4 +1,15 @@
-# Five-minute demonstration
+# Demonstrate KubeAI
+
+## Real GPU demonstration on Minikube
+
+1. Start the [Minikube lab](../deploy/kubernetes/GUIDE.md#first-setup) or [restart the existing profile](../deploy/kubernetes/GUIDE.md#stop-and-restart).
+2. Open the [cluster dashboard](http://127.0.0.1:18080/) and point out the two healthy vLLM Pods and the active routing policy. Both Pods serve `Qwen/Qwen3-0.6B` on one RTX 4070 Laptop GPU.
+3. In the [host benchmark dashboard](http://127.0.0.1:18081/), choose **Hardware**, **4 workers** and **30 seconds**. Enable local GPU sampling and click **Run benchmark**. The single endpoint shown here is the cluster router that distributes requests to the Pods.
+4. Open **Recorded runs → Inspect** to show throughput, time to first token and measured GPU energy. The power measurements cover the physical GPU. Inspect the cluster's `/metrics` on `18080` to see request counts for each Pod.
+
+Use the [comparison procedure](../deploy/kubernetes/GUIDE.md#compare-policies-inside-the-cluster) to demonstrate changes in cluster routing policy. The [progress report](PROGRESS.md#live-minikube-gpu-checkpoint) records the completed single-replica baseline and the live two-replica deployment.
+
+## Five-minute CPU demonstration
 
 1. Run `python3 -m kubeai demo --output results/release-evaluation`. It prints each policy/scenario result and writes the experiment report.
 2. Open `results/release-evaluation/REPORT.md`. Compare the equal-speed and unequal-speed cases. The supplied run did not show a consistent KubeAI benefit in the equal-speed or mixed-model cases.

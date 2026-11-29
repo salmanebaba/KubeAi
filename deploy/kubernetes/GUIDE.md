@@ -1,80 +1,231 @@
-# Kubernetes deployment guide
+# Run KubeAI and vLLM on Minikube
 
-For current scope and local setup, use the [main README](../../README.md). Current implementation progress and hardware evidence are recorded in [PROGRESS.md](../../docs/PROGRESS.md).
+This lab runs KubeAI, vLLM and Prometheus in Minikube. Two vLLM Pods serve `Qwen/Qwen3-0.6B` on one NVIDIA RTX 4070 Laptop GPU. NVIDIA time-slicing exposes two schedulable slots. The two Pods share the physical device and its VRAM. Each vLLM instance targets a `0.40` GPU memory budget. [NVIDIA device plugin time-slicing](https://github.com/NVIDIA/k8s-device-plugin/blob/v0.20.0/README.md#with-cuda-time-slicing)
 
-This deploys two CPU-only emulator Pods, a router that discovers their individual ready addresses through EndpointSlices, and Prometheus with a PVC. No GPU is required for this path. A running Kubernetes cluster with a default storage class is required; otherwise configure the PVC storage class explicitly.
+```text
+Host benchmark dashboard :18081
+  → port-forward :18080 → KubeAI router Pod → chosen vLLM Pod → physical GPU
+  → nvidia-smi on the host samples utilization, VRAM and board power
+```
 
-## Build, load and deploy
+The cluster router discovers the ready addresses behind `kubeai-backends` using EndpointSlices, then probes `/v1/models` and `/metrics` on each individual Pod. The host router has one configured destination, the forwarded cluster router. The live cluster view on port `18080` lists the vLLM Pods. The benchmark view on port `18081` runs jobs and displays the saved host results. [Experiment evidence](../../docs/PROGRESS.md#live-minikube-gpu-checkpoint)
+
+## First setup
+
+Run the commands from the project root on a Linux host with Docker, Minikube, Python 3.11+, an NVIDIA driver and a working [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html). Use a GPU with enough free VRAM for both instances and allow disk space for the vLLM image, model and cache. On this lab machine, the unpacked image occupied about 32 GB in Docker. Check `nvidia-smi` for existing workloads, including any standalone Compose vLLM instance, before starting the GPU Pods.
+
+### 1. Start the GPU-enabled profile
 
 ```bash
+nvidia-smi
+minikube start -p kubeai-lab --driver=docker --container-runtime=docker --gpus=all
+
+labctl() { minikube -p kubeai-lab kubectl -- "$@"; }
+labctl get nodes
+labctl get node kubeai-lab -o jsonpath='{.status.allocatable.nvidia\.com/gpu}{"\n"}'
+```
+
+A fresh cluster with one GPU should show a `Ready` node and `1` GPU before sharing. If the GPU field is empty, check the Docker runtime and the NVIDIA device plugin before deploying vLLM. Use `-p kubeai-lab` to select this profile. [Minikube GPU setup](https://minikube.sigs.k8s.io/docs/tutorials/nvidia/)
+
+### 2. Load the router and pinned serving image
+
+```bash
+VLLM_IMAGE='vllm/vllm-openai@sha256:c1c9f6fd5c109ba7f0546a59f5b2f15fb87f64c77782e90a27b648b42a8e67c3'
+MODEL_REVISION='c1899de289a04d12100db370d81485cdf75e47ca'
+
 docker build -t kubeai:local .
+docker image inspect "$VLLM_IMAGE" >/dev/null 2>&1 || docker pull "$VLLM_IMAGE"
+docker tag "$VLLM_IMAGE" vllm-local:pinned-c1c9f6fd
+minikube -p kubeai-lab image load --daemon kubeai:local
+minikube -p kubeai-lab image load --daemon vllm-local:pinned-c1c9f6fd
+minikube -p kubeai-lab image ls | grep -E 'kubeai:local|vllm-local:pinned-c1c9f6fd'
 ```
 
-For kind, load the image into your chosen cluster:
+The vLLM manifest uses the loaded tag with `imagePullPolicy: Never`. The pinned Qwen revision comes from Hugging Face on first start. The `kubeai-model-cache` PVC stores it across Pod restarts and `minikube stop`. Model download and CUDA initialization can take several minutes on an empty cache. [Minikube image loading](https://minikube.sigs.k8s.io/docs/commands/image/#minikube-image-load) · [Serving manifest](replicas.yaml)
+
+### 3. Configure two shared GPU slots
+
+Apply this configuration when the allocatable GPU count is `1`. The plugin configuration is a cluster object scoped to `kubeai-lab`. On an existing deployment, release the previous GPU allocation before changing the plugin. For a fresh cluster, proceed directly to the ConfigMap block.
 
 ```bash
-kind load docker-image kubeai:local
+labctl() { minikube -p kubeai-lab kubectl -- "$@"; }
+labctl -n kubeai scale deployment/kubeai-emulator --replicas=0
+labctl -n kubeai wait --for=delete pod -l app=kubeai-backend --timeout=90s
 ```
-
-For minikube, use `minikube image load kubeai:local`. For a remote cluster, push to your registry and change the emulator/router image references to the resulting immutable digest. These are development manifests; record the final rendered manifest and image identity for experiments.
-
-Render and inspect before applying:
 
 ```bash
-kubectl kustomize deploy/kubernetes --output results/kubernetes.rendered.yaml
-kubectl apply -k deploy/kubernetes
-kubectl -n kubeai rollout status deployment/kubeai-emulator
-kubectl -n kubeai rollout status deployment/kubeai-router
-kubectl -n kubeai rollout status deployment/kubeai-prometheus
+labctl() { minikube -p kubeai-lab kubectl -- "$@"; }
+
+labctl apply -f - <<'YAML'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kubeai-gpu-sharing
+  namespace: kube-system
+data:
+  config.yaml: |
+    version: v1
+    sharing:
+      timeSlicing:
+        failRequestsGreaterThanOne: true
+        resources:
+          - name: nvidia.com/gpu
+            replicas: 2
+YAML
+
+PLUGIN_CONTAINER=$(labctl -n kube-system get daemonset nvidia-device-plugin-daemonset \
+  -o jsonpath='{.spec.template.spec.containers[0].name}')
+
+labctl -n kube-system patch daemonset nvidia-device-plugin-daemonset \
+  --type=strategic --patch "$(cat <<YAML
+spec:
+  template:
+    spec:
+      containers:
+        - name: ${PLUGIN_CONTAINER}
+          env:
+            - name: CONFIG_FILE
+              value: /etc/kubeai-gpu/config.yaml
+          volumeMounts:
+            - name: kubeai-gpu-sharing
+              mountPath: /etc/kubeai-gpu
+              readOnly: true
+      volumes:
+        - name: kubeai-gpu-sharing
+          configMap:
+            name: kubeai-gpu-sharing
+YAML
+)"
+
+labctl -n kube-system rollout status daemonset/nvidia-device-plugin-daemonset --timeout=2m
+labctl get node kubeai-lab -o jsonpath='{.status.allocatable.nvidia\.com/gpu}{"\n"}'
 ```
 
-In separate terminals, forward the local ports:
+Wait for the allocatable count to show `2` before starting both vLLM Pods. Each Pod requests `nvidia.com/gpu: 1`. [NVIDIA configuration-file options](https://github.com/NVIDIA/k8s-device-plugin/blob/v0.20.0/README.md#as-a-configuration-file)
+
+### 4. Deploy the stack and check readiness
+
+For the first start on an empty model cache, set `spec.replicas: 1` temporarily in [replicas.yaml](replicas.yaml). Apply the manifests and wait for the first vLLM Pod to be ready. Then set `spec.replicas: 2` and repeat the block. This stages the model download and GPU startup. The Deployment name `kubeai-emulator` is historical. Its container and image identify the vLLM server.
 
 ```bash
-kubectl -n kubeai port-forward service/kubeai-router 8080:8080
-kubectl -n kubeai port-forward service/kubeai-prometheus 9090:9090
+labctl apply -k deploy/kubernetes
+labctl -n kubeai rollout status deployment/kubeai-emulator --timeout=10m
+labctl -n kubeai rollout status deployment/kubeai-router --timeout=2m
+labctl -n kubeai get pods -o wide
+labctl -n kubeai get endpointslices -l kubernetes.io/service-name=kubeai-backends
 ```
 
-Open http://127.0.0.1:8080. Run host benchmarks against the forwarded router, then keep the host results dashboard pointed at the generated results directory. The in-cluster dashboard has live state; benchmark artifacts remain on the load-generator host. To view saved host experiments, run a host router on port 8081 with a config pointing to the forwarded endpoints, or use the supplied local emulator config for a results-only view:
+Once both vLLM Pods show `1/1 Running`, open the dashboards. Prometheus scrapes replica metrics through the headless `kubeai-metrics` Service and persists its database in a PVC. [Prometheus scrape config](prometheus.yml)
+
+## Open the dashboards
+
+**Terminal 1** forwards the cluster router. Leave this terminal open throughout a run.
 
 ```bash
-python3 -m kubeai router --port 8081 --results results
+minikube -p kubeai-lab kubectl -- -n kubeai \
+  port-forward service/kubeai-router 18080:8080
 ```
 
-## Discovery and changes
-
-The router's namespaced Role grants only `list` on EndpointSlices. It reads the projected service-account token on each poll, verifies the Kubernetes API's TLS certificate, filters the `kubeai-backends` service by label, and accepts ready, non-terminating endpoints with the named `http` port. It then verifies `/v1/models` and `/metrics` on each individual address. Duplicate slice entries are deduplicated; IPv4/IPv6 addresses are supported.
+Open the [cluster dashboard](http://127.0.0.1:18080/) and check that both vLLM Pods appear as healthy. Pod IPs can change on restart. From another terminal, verify the available model.
 
 ```bash
-kubectl -n kubeai scale deployment/kubeai-emulator --replicas=3
-kubectl -n kubeai get endpointslices -l kubernetes.io/service-name=kubeai-backends
+curl -fsS http://127.0.0.1:18080/v1/models
 ```
 
-The dashboard should show the new replica after discovery and a successful health probe. On discovery failures the last set is retained only until its configured freshness deadline; after that discovered endpoints are removed. In-flight requests retain their original connection.
-
-Edit `router.json` and apply the Kustomization to change policy or defaults. ConfigMap volume projection is eventually consistent; the router reloads the updated file without restarting. The example has one router Pod because local reservations do not coordinate across processes. All discovered replicas in this simple service share the same configured capacity/service estimates; use separate static entries when comparing heterogeneous hardware or multiple model pools.
-
-Prometheus uses a headless service to scrape each emulator independently. It retains blocks for two days or 512 MB, with a 2 GiB PVC allowing space for WAL and compaction. Use Linux-compatible storage. The base Python image and Prometheus image are pinned by digest.
-
-## GPU-serving Pods
-
-The GPU path requires a functional NVIDIA driver, container runtime integration and the NVIDIA Kubernetes device plugin. Kubernetes requires equal GPU requests and limits when both are specified. See the official [GPU scheduling documentation](https://kubernetes.io/docs/tasks/manage-gpus/scheduling-gpus/).
-
-Collect a fresh inventory in the schema shown in `config/inventory.example.json`. Count only unallocated whole devices, account for existing CPU/RAM requests, record per-device free/total memory and observation timestamps, and exclude nodes with taints the generated Pod cannot tolerate. Use the actual Kubernetes node metadata names. The example timestamps and device names are synthetic and only usable with `--at 1000` for offline demonstration.
+**Terminal 2** runs the benchmark dashboard on the GPU host. Create its config once from the supplied single-vLLM config.
 
 ```bash
-python3 -m kubeai placement --inventory results/live-inventory.json \
-  --request config/placement-request.json --policy best_fit \
-  --image 'vllm/vllm-openai@sha256:YOUR_VERIFIED_DIGEST' \
-  --model-revision YOUR_VERIFIED_REVISION --pod-output results/model-pod.json
+python3 - <<'PY'
+import json
+from pathlib import Path
+
+config_path = Path('results/k8s-vllm/router.json')
+if not config_path.exists():
+    config = json.loads(Path('config/vllm.json').read_text())
+    config['replicas'][0].update(name='minikube-router', url='http://127.0.0.1:18080')
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(json.dumps(config, indent=2) + '\n')
+PY
+
+python3 -m kubeai router --config results/k8s-vllm/router.json \
+  --results results/k8s-vllm --host 127.0.0.1 --port 18081
 ```
 
-Inspect the generated Pod and apply it with `kubectl apply -f results/model-pod.json` when ready. The chosen node is enforced through required affinity; the normal scheduler still checks resource availability. A conflicting concurrent allocation can leave the Pod Pending rather than overcommit a whole-GPU request. This policy does not reserve live capacity or act as a custom Kubernetes scheduler. Refresh the inventory and re-evaluate if placement is delayed.
+Open the [benchmark dashboard](http://127.0.0.1:18081/). Its `minikube-router` row represents the cluster router. Dashboard jobs require a static endpoint, which this host process provides. The dashboard inside the cluster uses dynamic discovery, so it displays live state and leaves the benchmark button disabled. [Dashboard job eligibility](../../kubeai/experiments.py)
 
-For routing, create a service selecting `app: kubeai-vllm` with a port named `http` targeting 8000. Change the router discovery service to that service, remove the emulator Deployment if no longer needed, and set capacity/timing defaults from measurements. Create separate model pools/static endpoints for multiple served models. Update Prometheus targets and record model/image revisions, serving flags and hardware metadata.
+## Run a hardware benchmark
 
-Never create two 75%-memory instances on the same 8 GB GPU to claim a two-replica hardware comparison. The supplied placement rule requests whole devices. Multi-GPU experiments need independent devices with comparable serving conditions.
+1. Confirm the expected number of healthy backends on `18080`.
+2. On `18081`, choose **Hardware**, `Qwen/Qwen3-0.6B`, and **Closed-loop workers**. The existing Minikube baseline used **4 workers, 30 seconds, seed 42 and 2 warm-up requests**.
+3. Open **Provenance and local GPU samples**. Enter the model revision and image digest from the [image setup](#2-load-the-router-and-pinned-serving-image) and enable **Sample NVIDIA GPU utilization, VRAM and power on this router host**.
+4. Click **Run benchmark**. Open **Recorded runs → Inspect** for throughput, latency and GPU energy. Artifacts are saved on the host under `results/k8s-vllm/dashboard-benchmarks/`.
 
-## Verification boundary
+Board-power and energy figures cover the whole physical GPU. The host measurements include the local relay and port-forward in the latency path. The host dashboard records `minikube-router` as the selected endpoint. For cluster Pod activity, inspect `/metrics` on port `18080` and compare the per-Pod counters before and after a run.
 
-The manifests were rendered locally with `kubectl kustomize`. The container application and Prometheus were exercised through Docker Compose. No live Kubernetes deployment or GPU Pod was applied during this implementation, and a cluster rollout has not been claimed.
+### Compare policies inside the cluster
+
+Set the top-level `policy` in [router.json](router.json) to `round_robin`, `capacity` or `kubeai`. Apply the Kustomization between runs and verify the new policy through the cluster API before sending traffic. ConfigMap projection may take time.
+
+```bash
+minikube -p kubeai-lab kubectl -- apply -k deploy/kubernetes
+curl -fsS http://127.0.0.1:18080/api/state \
+  | python3 -c 'import json, sys; print(json.load(sys.stdin)["policy"])'
+```
+
+The selector on `18081` changes the host router’s policy and the run label. To measure cluster routing and retain the selected Pod in the request CSV, use the CLI directly against `18080` for every policy in the comparison. Use the policy verified above and the pinned provenance values.
+
+```bash
+python3 -m kubeai benchmark --url http://127.0.0.1:18080 \
+  --environment hardware --policy kubeai --gpu --model Qwen/Qwen3-0.6B \
+  --model-revision c1899de289a04d12100db370d81485cdf75e47ca \
+  --image-digest vllm/vllm-openai@sha256:c1c9f6fd5c109ba7f0546a59f5b2f15fb87f64c77782e90a27b648b42a8e67c3 \
+  --concurrency 4 --duration 30 --seed 42 --warmup 2 \
+  --output results/k8s-vllm/cli
+```
+
+For controlled comparisons, record the actual cluster policy, Pod set, vLLM flags and workload each time. Keep the same request path across runs. The results viewer requires a separately controlled fleet for comparisons with dynamic discovery. Use the CLI artifacts for analysis. [Measurement rules](../../README.md#measurement-rules-and-limits)
+
+## Stop and restart
+
+Wait for a benchmark to finish, then press **Ctrl+C** in the host benchmark-router and port-forward terminals. Stop this profile with the following command. The cluster data and volumes stay on disk, and the benchmark artifacts stay under `results/k8s-vllm/`. [Minikube stop](https://minikube.sigs.k8s.io/docs/commands/stop/)
+
+```bash
+minikube stop -p kubeai-lab
+```
+
+After a shutdown, start the same profile and check its GPU slots and Pods.
+
+```bash
+minikube start -p kubeai-lab
+minikube -p kubeai-lab kubectl -- get node kubeai-lab \
+  -o jsonpath='{.status.allocatable.nvidia\.com/gpu}{"\n"}'
+minikube -p kubeai-lab kubectl -- -n kubeai get pods -o wide
+```
+
+For the two-replica lab, the expected result is `2` allocatable slots and two ready vLLM Pods. If the count has returned to `1`, restore [GPU sharing](#3-configure-two-shared-gpu-slots) and reapply the manifests. If the profile was deleted or recreated, use [first setup](#first-setup) to build and deploy the lab again.
+
+When the Pods are ready, reopen the port-forward in **terminal 1**.
+
+```bash
+minikube -p kubeai-lab kubectl -- -n kubeai \
+  port-forward service/kubeai-router 18080:8080
+```
+
+From the project root in **terminal 2**, reopen the benchmark dashboard with the existing config and results.
+
+```bash
+python3 -m kubeai router --config results/k8s-vllm/router.json \
+  --results results/k8s-vllm --host 127.0.0.1 --port 18081
+```
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| `failed to download openapi` or `no route to host` | Verify `minikube status -p kubeai-lab` and use `-p kubeai-lab` on the Kubernetes commands. |
+| `ErrImageNeverPull` | Load the local vLLM tag into `kubeai-lab` and confirm it appears in `minikube -p kubeai-lab image ls`. |
+| Second Pod is `Pending` | Run `labctl -n kubeai describe pod POD_NAME` and check for `Insufficient nvidia.com/gpu`. Verify two allocatable slots. |
+| vLLM is in `CrashLoopBackOff` | Run `labctl -n kubeai logs POD_NAME -c vllm --previous --tail=100`. Check the model cache mount, available GPU memory and the first startup error. |
+| `18081` shows a single endpoint | Check the live Pod entries on `18080` and verify `/api/state` on that port. |
+
+The placement CLI can separately generate a Pod from a fresh node/GPU inventory. That workflow recommends a location and leaves deployment to the operator. [Placement examples](../../README.md#placement-and-kubernetes)
