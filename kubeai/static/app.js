@@ -25,6 +25,10 @@ let benchmarkStatusLoading = false;
 let benchmarkStatusVersion = 0;
 let benchmarkLastSignature = "";
 let benchmarkModelsSignature = "";
+let capacityGroups = [];
+let replicaControl = null;
+let replicaStatusLoading = false;
+let replicaChanging = false;
 const display = value => value == null ? "—" : Number(value).toFixed(3);
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -215,19 +219,29 @@ function updateBenchmarkRunControl() {
   const traceMode = $("benchmark-mode").value === "fixed_arrival";
   const trace = benchmarkOptions?.traces.find(item => item.id === $("benchmark-trace").value);
   const ready = benchmarkOptions?.can_run && (traceMode ? Boolean(trace) : Boolean($("benchmark-model").value));
-  $("benchmark-run").disabled = !ready || benchmarkActive || benchmarkSubmitting || endpointDirty || endpointBusy;
+  const rolloutPending = replicaControl?.enabled && !replicaControl.settled;
+  $("benchmark-run").disabled = !ready || benchmarkActive || benchmarkSubmitting || endpointDirty || endpointBusy || replicaChanging || rolloutPending;
   $("benchmark-draft-note").hidden = !endpointDirty && !endpointBusy;
 }
 function updateBenchmarkForm() {
   const traceMode = $("benchmark-mode").value === "fixed_arrival";
+  const capacityMode = $("benchmark-mode").value === "capacity_sweep";
+  const targetRouter = benchmarkOptions?.target;
   for (const [field, input] of [["model", "model"], ["workers", "workers"], ["duration", "duration"], ["seed", "seed"]]) {
-    $(`benchmark-${field}-field`).hidden = traceMode;
-    $(`benchmark-${input}`).disabled = traceMode;
+    const hidden = traceMode || (capacityMode && field === "workers");
+    $(`benchmark-${field}-field`).hidden = hidden;
+    $(`benchmark-${input}`).disabled = hidden;
   }
-  for (const name of ["trace", "inflight"]) {
-    $(`benchmark-${name}-field`).hidden = !traceMode;
-    $(`benchmark-${name}`).disabled = !traceMode;
-  }
+  $("benchmark-trace-field").hidden = $("benchmark-trace").disabled = !traceMode;
+  $("benchmark-inflight-field").hidden = $("benchmark-inflight").disabled = !traceMode && !capacityMode;
+  $("benchmark-capacity-fields").hidden = $("benchmark-capacity-fields").disabled = !capacityMode;
+  $("benchmark-duration").min = capacityMode ? "1" : "0.05";
+  $("benchmark-duration").max = capacityMode ? "60" : "300";
+  $("benchmark-duration-label").textContent = capacityMode ? "Target seconds per rate" : "Duration (seconds)";
+  $("benchmark-policy").disabled = Boolean(targetRouter?.url);
+  $("benchmark-target-info").textContent = targetRouter?.url ?
+    `${targetRouter.url} · ${targetRouter.replica_count} measured backend(s) · active policy ${policyName(targetRouter.policy)}. Change policy on the target router between runs.` :
+    "The selected policy is applied to this router for the run. Each run keeps its inputs and configuration.";
   const hardware = $("benchmark-environment").value === "hardware";
   $("benchmark-gpu").disabled = !hardware;
   if (!hardware) $("benchmark-gpu").checked = false;
@@ -236,13 +250,15 @@ function updateBenchmarkForm() {
   $("benchmark-trace-info").textContent = trace ?
     `${trace.requests} requests · ${trace.arrival_seconds.toFixed(2)} s of arrivals · models: ${trace.models.join(", ")} · SHA-256: ${trace.sha256}` :
     "Choose a trace saved under the results/workloads directory, then reload inputs.";
-  const target = traceMode ? (trace ? `${trace.requests} stored requests over ${trace.arrival_seconds.toFixed(2)} s, then drain` : "Choose a saved trace") :
+  const target = capacityMode ? `${$("capacity-rates").value} req/s · ${$("capacity-repeats").value} repeat(s) per rate` :
+    traceMode ? (trace ? `${trace.requests} stored requests over ${trace.arrival_seconds.toFixed(2)} s, then drain` : "Choose a saved trace") :
     `${$("benchmark-workers").value} workers for ${$("benchmark-duration").value} s · ${$("benchmark-model").value || "choose a model"}`;
   $("benchmark-preview").textContent = `${$("benchmark-policy").value} · ${target} · ${$("benchmark-warmup").value} warm-up requests per model, excluded from measurement.`;
   $("benchmark-fields").disabled = !benchmarkOptions?.can_run || benchmarkActive || benchmarkSubmitting;
   $("benchmark-run").textContent = benchmarkSubmitting ? "Starting…" : benchmarkActive ? "Benchmark running…" : "Run benchmark";
   $("benchmark-inputs-reload").disabled = benchmarkActive || benchmarkSubmitting || benchmarkOptionsLoading;
   updateEndpointActions();
+  updateReplicaActions();
 }
 async function loadBenchmarkOptions(force = false) {
   if (benchmarkOptionsLoading || (benchmarkOptions && !force) || benchmarkActive || benchmarkSubmitting) return;
@@ -252,6 +268,7 @@ async function loadBenchmarkOptions(force = false) {
     const value = await endpointApi("/api/benchmark/options");
     const first = benchmarkOptions === null;
     benchmarkOptions = value;
+    if (value.target?.url) renderFleet(value.target.policy, value.target_replicas);
     const oldModel = $("benchmark-model").value;
     $("benchmark-model").replaceChildren(...value.models.map(model => {
       const option = element("option", model); option.value = model; return option;
@@ -264,7 +281,7 @@ async function loadBenchmarkOptions(force = false) {
     }));
     if (value.traces.some(trace => trace.id === oldTrace)) $("benchmark-trace").value = oldTrace;
     else if (first && value.traces.length) $("benchmark-trace").value = value.traces[0].id;
-    if (first) $("benchmark-policy").value = value.defaults.policy;
+    if (first || value.target?.url) $("benchmark-policy").value = value.defaults.policy;
     $("benchmark-options-status").textContent = value.reason ||
       (value.trace_errors.length ? `${value.trace_errors.length} workload file(s) could not be loaded. Check those files before using them.` :
         "Ready. One dashboard benchmark can run at a time; closing this page does not stop it.");
@@ -285,7 +302,9 @@ function showBenchmarkStatus(value) {
   $("benchmark-job-status").textContent = job ? ({queued: "Queued", running: "Running", completed: "Completed", failed: "Failed"}[job.status] || job.status) : "Idle";
   $("benchmark-job-status").classList.toggle("endpoint-error", job?.status === "failed");
   $("benchmark-job-message").textContent = job ? `${job.message}${job.elapsed_seconds == null ? "" : ` · ${job.elapsed_seconds.toFixed(1)} s elapsed`}` : "No dashboard benchmark has started.";
-  $("benchmark-job-output").textContent = job?.directory ? `Saved: ${value.results_directory}/${job.directory} · run ${job.run_id}` : "";
+  const progress = job?.progress ? `${job.progress.completed} / ${job.progress.total} runs finished` : "";
+  const saved = job?.directory ? `Saved: ${value.results_directory}/${job.directory}` : "";
+  $("benchmark-job-output").textContent = [progress, saved].filter(Boolean).join(" · ");
   const signature = job ? `${job.job_id}:${job.status}` : "";
   const changed = signature !== benchmarkLastSignature;
   benchmarkLastSignature = signature;
@@ -309,13 +328,20 @@ $("benchmark-form").addEventListener("input", updateBenchmarkForm);
 $("benchmark-form").addEventListener("change", updateBenchmarkForm);
 $("benchmark-form").addEventListener("submit", async event => {
   event.preventDefault();
-  if (!benchmarkOptions?.can_run || benchmarkActive || benchmarkSubmitting || endpointDirty || endpointBusy) return;
+  if ($("benchmark-run").disabled) return;
   const body = {mode: $("benchmark-mode").value, policy: $("benchmark-policy").value,
     environment: $("benchmark-environment").value, gpu: $("benchmark-gpu").checked,
     warmup: Number($("benchmark-warmup").value), model_revision: $("benchmark-model-revision").value,
     image_digest: $("benchmark-image-digest").value};
   if (body.mode === "closed_loop") Object.assign(body, {model: $("benchmark-model").value,
     concurrency: Number($("benchmark-workers").value), duration: Number($("benchmark-duration").value), seed: Number($("benchmark-seed").value)});
+  else if (body.mode === "capacity_sweep") Object.assign(body, {model: $("benchmark-model").value,
+    duration: Number($("benchmark-duration").value), seed: Number($("benchmark-seed").value),
+    max_inflight: Number($("benchmark-inflight").value), rates: $("capacity-rates").value.split(",").map(Number),
+    repeats: Number($("capacity-repeats").value), latency_ms: Number($("capacity-latency").value),
+    ttft_ms: Number($("capacity-ttft").value), on_time_percent: Number($("capacity-on-time").value),
+    error_percent: Number($("capacity-errors").value),
+    vram_budget: $("capacity-vram").value ? Number($("capacity-vram").value) : null});
   else {
     const trace = benchmarkOptions.traces.find(item => item.id === $("benchmark-trace").value);
     if (!trace) return;
@@ -327,7 +353,9 @@ $("benchmark-form").addEventListener("submit", async event => {
   try {
     const value = await endpointApi("/api/benchmark", "POST", body);
     showBenchmarkStatus(value);
-    $("benchmark-options-status").textContent = "The run uses the selected policy temporarily. Endpoint changes are locked until it finishes.";
+    $("benchmark-options-status").textContent = benchmarkOptions.target?.url ?
+      "The run uses the target router's active policy and verifies its backend fleet." :
+      "The run uses the selected policy temporarily. Endpoint changes are locked until it finishes.";
   } catch (error) {
     $("benchmark-options-status").textContent = error.message;
     $("benchmark-options-status").classList.add("endpoint-error");
@@ -338,6 +366,67 @@ $("benchmark-form").addEventListener("submit", async event => {
     refreshBenchmarkStatus();
   }
 });
+
+function updateReplicaActions() {
+  const locked = !replicaControl?.enabled || replicaChanging || replicaControl.locked || benchmarkActive || benchmarkSubmitting;
+  $("replica-decrease").disabled = locked || replicaControl.desired - 1 < replicaControl.minimum || replicaControl.desired - 1 > replicaControl.maximum;
+  $("replica-increase").disabled = locked || replicaControl.desired + 1 > replicaControl.maximum || replicaControl.desired + 1 < replicaControl.minimum;
+}
+
+async function loadReplicaControl() {
+  if (replicaStatusLoading || replicaChanging) return;
+  replicaStatusLoading = true;
+  try {
+    const value = await endpointApi("/api/scale");
+    if (replicaChanging) return;
+    const wasSettled = replicaControl?.settled;
+    replicaControl = value;
+    $("replica-management").hidden = !value.enabled;
+    if (value.enabled) {
+      $("replica-management-title").textContent = `${value.profile} · ${value.namespace}/${value.deployment}`;
+      const note = value.locked || benchmarkActive ? " · Benchmark running" : value.settled ? "" : " · Waiting for rollout";
+      $("replica-management-status").textContent = `${value.ready} ready / ${value.desired} requested${note}`;
+      $("replica-management-status").classList.remove("endpoint-error");
+      if (value.settled && wasSettled === false) loadBenchmarkOptions(true);
+    }
+  } catch (error) {
+    replicaControl = null;
+    if (error.status !== 401) $("replica-management").hidden = false;
+    $("replica-management-status").textContent = error.message;
+    $("replica-management-status").classList.add("endpoint-error");
+  } finally {
+    replicaStatusLoading = false;
+    updateReplicaActions();
+    updateBenchmarkRunControl();
+  }
+}
+
+async function changeReplicas(step) {
+  const button = $(step > 0 ? "replica-increase" : "replica-decrease");
+  if (button.disabled) return;
+  const state = replicaControl;
+  const replicas = state.desired + step;
+  replicaChanging = true;
+  updateReplicaActions();
+  updateBenchmarkRunControl();
+  try {
+    await endpointApi("/api/scale", "POST", {replicas, current_replicas: state.desired, uid: state.uid});
+    replicaControl = {...state, desired: replicas, settled: false};
+    $("replica-management-status").textContent = `Requested ${replicas} replica${replicas === 1 ? "" : "s"} · waiting for rollout`;
+    $("replica-management-status").classList.remove("endpoint-error");
+  } catch (error) {
+    replicaControl = null;
+    $("replica-management-status").textContent = error.message;
+    $("replica-management-status").classList.add("endpoint-error");
+  } finally {
+    replicaChanging = false;
+    updateReplicaActions();
+    updateBenchmarkRunControl();
+  }
+}
+
+$("replica-decrease").addEventListener("click", () => changeReplicas(-1));
+$("replica-increase").addEventListener("click", () => changeReplicas(1));
 function baseFilteredRuns() {
   return runs.filter(run => ($("environment").value === "all" || run.environment === $("environment").value) &&
     ($("scenario").value === "all" || (run.scenario || run.mode) === $("scenario").value));
@@ -391,6 +480,142 @@ function svgElement(tag, attributes = {}, text) {
 function scaledMetric(value, metric) {
   const scaled = Number.isFinite(value) && value >= 0 ? value * metric.scale : null;
   return Number.isFinite(scaled) ? scaled : null;
+}
+
+function capacitySeriesName(series) {
+  const budget = series.vram_budget == null ? "" : ` · ${series.vram_budget.toFixed(2)} VRAM each`;
+  return `${policyName(series.policy)} · ${series.replicas} replica${series.replicas === 1 ? "" : "s"}${budget}`;
+}
+
+const CAPACITY_COLORS = ["#9cddbd", "#a4c8ee", "#efc37c", "#d5bbf0", "#ec9da0", "#d6d98d"];
+const CAPACITY_METRICS = [
+  {key: "goodput_rps", title: "On-time throughput", unit: "req/s", scale: 1},
+  {key: "latency_p95_seconds", title: "End-to-end P95", unit: "ms", scale: 1000, target: "latency_ms"},
+  {key: "ttft_p95_seconds", title: "First-token P95", unit: "ms", scale: 1000, target: "ttft_ms"},
+  {key: "queue", title: "Waiting requests", unit: "sampled peak", scale: 1},
+  {key: "joules_per_request", title: "Energy per request", unit: "J/request", scale: 1},
+];
+
+function capacityChart(group, metric) {
+  const card = element("article", undefined, "metric-card capacity-chart");
+  const title = element("h3", metric.title);
+  title.append(element("span", metric.unit, "metric-unit"));
+  card.append(title);
+  const deadline = metric.target ? group.protocol.service_targets[metric.target] : null;
+  const values = group.series.flatMap(series => series.points.map(point => scaledMetric(point[metric.key], metric)));
+  if (!values.some(value => value !== null)) {
+    card.append(element("p", "No samples available for this measure.", "muted"));
+    return card;
+  }
+  const maximum = Math.max(1, deadline || 0, ...values.filter(value => value !== null)) * 1.08;
+  const maxRate = Math.max(...group.protocol.sweep.rates);
+  const x = rate => 49 + 402 * rate / maxRate;
+  const y = value => 159 - 138 * value / maximum;
+  const svg = svgElement("svg", {viewBox: "0 0 480 208", role: "img", "aria-label": `${metric.title} by offered request rate`});
+  for (const fraction of [0, 1 / 3, 2 / 3, 1]) {
+    const height = y(maximum * fraction);
+    const label = Number((maximum * fraction).toPrecision(3));
+    svg.append(svgElement("line", {x1: x(0), x2: x(maxRate), y1: height, y2: height, class: "capacity-gridline"}),
+      svgElement("text", {x: 42, y: height + 4, "text-anchor": "end"}, label));
+  }
+  for (const fraction of [0, .25, .5, .75, 1]) {
+    const rate = maxRate * fraction;
+    svg.append(svgElement("text", {x: x(rate), y: 176, "text-anchor": "middle"}, Number(rate.toPrecision(3))));
+  }
+  svg.append(svgElement("text", {x: 250, y: 198, "text-anchor": "middle"}, "Nominal offered requests/s"));
+  if (deadline != null) {
+    const line = svgElement("line", {x1: x(0), x2: x(maxRate), y1: y(deadline), y2: y(deadline), class: "capacity-deadline"});
+    line.append(svgElement("title", {}, `Per-request deadline ${deadline} ms`));
+    svg.append(line);
+  }
+  for (const [index, series] of group.series.entries()) {
+    const color = CAPACITY_COLORS[index % CAPACITY_COLORS.length];
+    let previous = null;
+    for (const rate of group.protocol.sweep.rates) {
+      const point = series.points.find(item => item.rate === rate);
+      const value = scaledMetric(point?.[metric.key], metric);
+      if (value === null) { previous = null; continue; }
+      const coords = [x(rate), y(value)];
+      if (previous) svg.append(svgElement("line", {x1: previous[0], y1: previous[1], x2: coords[0], y2: coords[1],
+        stroke: color, "stroke-width": 2, "stroke-dasharray": index >= CAPACITY_COLORS.length ? "5 4" : "none"}));
+      const dot = svgElement("circle", {cx: coords[0], cy: coords[1], r: 4, fill: color});
+      dot.append(svgElement("title", {}, `${capacitySeriesName(series)} · ${rate} req/s → ${value.toFixed(2)} ${metric.unit}`));
+      svg.append(dot);
+      previous = coords;
+    }
+  }
+  card.append(svg);
+  return card;
+}
+
+function renderCapacity() {
+  const selected = $("capacity-group").value;
+  const choices = capacityGroups.map(group => {
+    const {sweep, environment, service_targets: targets} = group.protocol;
+    const option = element("option", `${sweep.model} · ${environment} · ${sweep.rates.join(" / ")} req/s · ` +
+      `${targets.latency_ms} ms E2E / ${targets.ttft_ms} ms TTFT · seed ${sweep.seed}${group.exploratory ? " · exploratory" : ""} · ${group.id.slice(0, 6)}`);
+    option.value = group.id;
+    return option;
+  });
+  const picker = $("capacity-group");
+  picker.replaceChildren(...(choices.length ? choices : [element("option", "No capacity sweeps")]));
+  picker.disabled = !choices.length;
+  if (choices.some(option => option.value === selected)) picker.value = selected;
+  const group = capacityGroups.find(item => item.id === picker.value);
+  $("capacity-thresholds").hidden = $("capacity-details").hidden = !group;
+  $("capacity-scale-evidence").hidden = true;
+  $("capacity-thresholds").replaceChildren();
+  $("capacity-charts").replaceChildren();
+  $("capacity-rows").replaceChildren();
+  if (!group) {
+    $("capacity-status").textContent = "Choose Capacity sweep to measure where a replica fleet reaches its service limits.";
+    return;
+  }
+  const targets = group.protocol.service_targets;
+  $("capacity-status").textContent = `${targets.on_time_percent}% on time required · at most ${targets.error_percent}% failures and drops. ` +
+    `A rate passes when every recorded repeat meets both targets.${group.exploratory ? " Hardware provenance is incomplete." : ""}`;
+  const oneReplica = group.series.filter(series => series.replicas === 1 && series.first_miss != null);
+  const scaleEvidence = oneReplica.flatMap(series => {
+    const matched = group.series.find(candidate => candidate.replicas === 2 && candidate.policy === series.policy
+      && candidate.vram_budget === series.vram_budget && candidate.points.some(point => point.rate === series.first_miss
+        && point.meets_targets === true));
+    return matched ? [`${policyName(series.policy)}: two replicas met the targets at ${series.first_miss} req/s, the first rate missed by one replica.`] : [];
+  });
+  if (scaleEvidence.length) {
+    $("capacity-scale-evidence").textContent = scaleEvidence.join(" ");
+    $("capacity-scale-evidence").hidden = false;
+  }
+  for (const [index, series] of group.series.entries()) {
+    const name = capacitySeriesName(series);
+    const item = element("li");
+    const color = CAPACITY_COLORS[index % CAPACITY_COLORS.length];
+    item.append(svgElement("svg", {viewBox: "0 0 20 10", "aria-hidden": "true"}));
+    item.firstChild.append(svgElement("line", {x1: 1, x2: 19, y1: 5, y2: 5, stroke: color, "stroke-width": 3,
+      "stroke-dasharray": index >= CAPACITY_COLORS.length ? "5 4" : "none"}));
+    const passing = series.highest_passing == null ? "No passing rate recorded" : `Highest tested pass ${series.highest_passing} req/s`;
+    const missed = series.first_miss == null ? "No tested miss recorded" : `first tested miss ${series.first_miss} req/s`;
+    item.append(element("strong", name), element("span", `${passing} · ${missed}`));
+    $("capacity-thresholds").append(item);
+    for (const point of series.points) {
+      const row = element("tr");
+      const values = [name, point.rate, point.repeats, display(point.goodput_rps), ms(point.latency_p95_seconds),
+        ms(point.ttft_p95_seconds), energyValue(point.on_time_percent, "%", 1), energyValue(point.error_percent, "%", 1),
+        display(point.queue), energyValue(point.joules_per_request, "J"),
+        point.meets_targets === null ? "Incomplete" : point.meets_targets ? "Met" : "Missed"];
+      for (const value of values) row.append(element("td", value));
+      const cell = element("td");
+      const run = runs.find(candidate => candidate.run_id === point.run_ids[0]);
+      if (run) {
+        const button = element("button", "Inspect");
+        button.type = "button";
+        button.addEventListener("click", () => inspectRun(run));
+        cell.append(button);
+      }
+      row.append(cell);
+      $("capacity-rows").append(row);
+    }
+  }
+  $("capacity-charts").append(...CAPACITY_METRICS.map(metric => capacityChart(group, metric)));
 }
 function metricCard(group, metric, groupRuns) {
   const card = element("article", undefined, "metric-card");
@@ -698,6 +923,29 @@ function chart(selected) {
   individual.append(svg);
   renderedChartSignature = signature;
 }
+function renderFleet(policy, replicas) {
+  $("policy").textContent = policy;
+  $("healthy").textContent = `${replicas.filter(replica => replica.healthy).length} / ${replicas.length}`;
+  $("inflight").textContent = replicas.reduce((sum, replica) => sum + replica.inflight, 0);
+  $("replicas").replaceChildren();
+  if (!replicas.length) $("replicas").append(element("p", "No healthy backend fleet was verified.", "muted"));
+  for (const replica of replicas) {
+    const card = element("article", undefined, "replica");
+    const heading = element("h3");
+    heading.append(element("span", undefined, `dot ${replica.healthy ? "up" : ""}`), document.createTextNode(replica.name));
+    card.append(heading, element("p", replica.models.join(", ") || "No verified model", "model"));
+    if (replica.url) card.append(element("p", replica.url, "replica-url"));
+    const details = element("dl");
+    for (const [key, value] of [["Health", replica.healthy ? "Healthy" : "Unavailable"], ["In flight", replica.inflight],
+      ["Relative capacity", replica.capacity], ["Telemetry", replica.metrics_fresh ? "Fresh" : "Missing / stale"],
+      ["Observed queue", replica.metrics_fresh ? (replica.metrics.waiting ?? "—") : "—"]]) {
+      details.append(element("dt", key), element("dd", String(value)));
+    }
+    card.append(details);
+    $("replicas").append(card);
+  }
+}
+
 async function refresh() {
   if (loading) return;
   loading = true;
@@ -718,9 +966,10 @@ async function refresh() {
         return {groups: [], issue: `${mode === "exploratory" ? "Exploratory" : "Recorded provenance"} comparison unavailable: ${error.message}. Individual runs remain visible.`};
       }
     };
-    const [state, history, recorded, exploratory] = await Promise.all([get("/api/state"), get("/api/runs"),
-      getComparisons("recorded"), getComparisons("exploratory")]);
+    const [state, history, recorded, exploratory, capacityHistory] = await Promise.all([get("/api/state"), get("/api/runs"),
+      getComparisons("recorded"), getComparisons("exploratory"), get("/api/capacity")]);
     runs = history.runs;
+    capacityGroups = capacityHistory.groups;
     comparisonCatalog = {recorded: recorded.groups, exploratory: exploratory.groups};
     comparisonIssues = {recorded: recorded.issue, exploratory: exploratory.issue};
     comparisonsReady = true;
@@ -728,24 +977,8 @@ async function refresh() {
     $("error").textContent = state.control_error ? "Configuration/discovery: " + state.control_error : "";
     $("connection").textContent = "● Router connected";
     $("updated").textContent = "Updated " + new Date().toLocaleTimeString() + " · refreshes every 10 seconds";
-    $("policy").textContent = state.policy;
-    $("healthy").textContent = `${state.replicas.filter(r => r.healthy).length} / ${state.replicas.length}`;
-    $("inflight").textContent = state.replicas.reduce((sum, r) => sum + r.inflight, 0);
     $("run-count").textContent = runs.length;
-    $("replicas").replaceChildren();
-    if (!state.replicas.length) $("replicas").append(element("p", "No discovered endpoints. Check service labels and discovery status.", "muted"));
-    for (const replica of state.replicas) {
-      const card = element("article", undefined, "replica");
-      const heading = element("h3");
-      heading.append(element("span", undefined, `dot ${replica.healthy ? "up" : ""}`), document.createTextNode(replica.name));
-      card.append(heading, element("p", replica.models.join(", ") || "No verified model", "model"));
-      if (replica.url) card.append(element("p", replica.url, "replica-url"));
-      const details = element("dl");
-      for (const [key, value] of [["Health", replica.healthy ? "Healthy" : "Unavailable"], ["In flight", replica.inflight], ["Relative capacity", replica.capacity], ["Telemetry", replica.metrics_fresh ? "Fresh" : "Missing / stale"], ["Observed queue", replica.metrics_fresh ? (replica.metrics.waiting ?? "—") : "—"]]) {
-        details.append(element("dt", key), element("dd", String(value)));
-      }
-      card.append(details); $("replicas").append(card);
-    }
+    if (!benchmarkOptions?.target?.url) renderFleet(state.policy, state.replicas);
     const priorScenario = $("scenario").value;
     $("scenario").replaceChildren();
     const all = element("option", "All scenarios"); all.value = "all"; $("scenario").append(all);
@@ -754,12 +987,14 @@ async function refresh() {
     }
     if ([...$("scenario").options].some(o => o.value === priorScenario)) $("scenario").value = priorScenario;
     renderRuns();
+    renderCapacity();
     loadEndpoints();
+    loadReplicaControl();
     const modelSignature = JSON.stringify([state.control_error, Boolean(state.configuration.discovery),
       [...new Set(state.replicas.filter(replica => replica.healthy).flatMap(replica => replica.models))].sort()]);
     const modelsChanged = modelSignature !== benchmarkModelsSignature;
     benchmarkModelsSignature = modelSignature;
-    loadBenchmarkOptions(modelsChanged);
+    loadBenchmarkOptions(modelsChanged || Boolean(benchmarkOptions?.target?.url));
     refreshBenchmarkStatus();
   } catch (error) {
     $("connection").textContent = "● Measurements unavailable";
@@ -767,6 +1002,7 @@ async function refresh() {
   } finally { loading = false; }
 }
 $("refresh").addEventListener("click", refresh);
+$("capacity-group").addEventListener("change", renderCapacity);
 $("environment").addEventListener("change", renderRuns);
 $("scenario").addEventListener("change", renderRuns);
 $("comparison").addEventListener("change", () => { pickLatestComparison = false; renderRuns(); });
@@ -783,3 +1019,4 @@ $("show-exploratory").addEventListener("click", () => {
 refresh();
 setInterval(refresh, 10000);
 setInterval(refreshBenchmarkStatus, 2000);
+setInterval(() => { if (replicaControl?.enabled && !replicaControl.settled) loadReplicaControl(); }, 2000);

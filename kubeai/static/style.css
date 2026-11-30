@@ -83,3 +83,18 @@ button.secondary:disabled:hover{background:transparent}
 .energy-section{margin-top:24px;padding-top:18px;border-top:1px solid var(--border)}
 .energy-section h3{font-size:16px;margin:0 0 10px;font-weight:550}
 @media(max-width:600px){.run-context{grid-template-columns:1fr;gap:4px}.run-context dd{margin-bottom:10px}}
+.capacity-controls{margin-top:16px;padding:14px;border:1px solid var(--border);border-radius:8px}
+.capacity-controls legend{padding:0 6px;color:var(--text);font-size:13px}
+#capacity-group{display:block;width:min(100%,380px);margin-top:4px;font-size:12px}
+.capacity-thresholds{display:grid;gap:8px;margin:16px 0;padding:0;list-style:none}
+.capacity-thresholds li{display:grid;grid-template-columns:20px minmax(0,1fr);gap:2px 10px;align-items:center;padding:8px 12px;background:var(--panel);border-radius:6px}
+.capacity-thresholds svg{width:20px}
+.capacity-thresholds span{grid-column:2;color:var(--muted);font-size:12px}
+.capacity-chart svg{display:block;width:100%;height:auto;margin-top:8px}
+.capacity-chart text{fill:var(--muted);font-size:11px}
+.capacity-gridline{stroke:var(--border);stroke-width:1}
+.capacity-deadline{stroke:var(--amber);stroke-width:1;stroke-dasharray:5 4}
+#capacity-details{margin-top:18px}
+.replica-management{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;border:1px solid var(--border);border-radius:8px;background:var(--panel);padding:14px 18px;margin-bottom:16px}
+.replica-management p{margin:4px 0 0}
+.replica-management strong{font-size:14px}

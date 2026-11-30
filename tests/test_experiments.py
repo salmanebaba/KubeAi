@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from kubeai import benchmark, emulator, experiments, workload
 from kubeai.config import Config
@@ -75,6 +75,109 @@ class BenchmarkJobTests(unittest.TestCase):
         self.assertEqual(len(options["traces"][0]["sha256"]), 64)
         self.assertFalse(self.router.benchmarks.root.exists())
         self.assertEqual(self.backend.completed, 0)
+
+    def test_target_capacity_sweep_uses_actual_router_and_compares_its_policies(self):
+        target = self.url
+        self.data["replicas"].append({**self.replica, "name": "b"})
+        self.path.write_text(json.dumps(self.data))
+        for _ in range(100):
+            if len(self.router.policy.snapshot()) == 2 and all(r["healthy"] for r in self.router.policy.snapshot()):
+                break
+            time.sleep(.02)
+        dashboard = Router(Config.parse({"replicas": [{**self.replica, "name": "relay", "url": target}]}),
+                           results_dir=self.directory, benchmark_target=target)
+        dashboard.start()
+        self.stack.callback(dashboard.stop)
+        self.url = serve(self.stack, make_server(dashboard, port=0))
+        _, options = self.api("/api/benchmark/options")
+        self.assertTrue(options["can_run"])
+        self.assertEqual(options["target"], {"url": target, "replica_count": 2, "policy": "round_robin"})
+        body = {"mode": "capacity_sweep", "policy": "round_robin", "model": "model", "duration": 1,
+                "rates": [4, 8], "repeats": 1, "environment": "emulator", "warmup": 0,
+                "latency_ms": 2000, "ttft_ms": 1000, "on_time_percent": 90, "error_percent": 0,
+                "vram_budget": .4}
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            self.api(method="POST", body={**body, "policy": "capacity"})
+        self.assertEqual(raised.exception.code, 400)
+        for policy in ("round_robin", "capacity"):
+            self.data["policy"] = policy
+            self.path.write_text(json.dumps(self.data))
+            for _ in range(100):
+                if self.router.policy.config.policy == policy:
+                    break
+                time.sleep(.02)
+            self.api(method="POST", body={**body, "policy": policy})
+            job = self.wait()
+            self.assertEqual(job["status"], "completed", job["message"])
+            self.assertEqual(job["progress"], {"completed": 2, "total": 2})
+            self.assertEqual(set(job["summary"]["by_replica"]), {"a", "b"})
+        _, result = self.api("/api/capacity")
+        self.assertEqual(len(result["groups"]), 1)
+        series = result["groups"][0]["series"]
+        self.assertEqual({item["policy"] for item in series}, {"round_robin", "capacity"})
+        self.assertTrue(all(item["replicas"] == 2 and item["first_miss"] is None for item in series))
+        _, result = self.api("/api/comparisons")
+        self.assertEqual(len(result["groups"]), 2)
+        self.assertTrue(all(len(group["policies"]) == 2 for group in result["groups"]))
+
+        self.data["replicas"].pop()
+        self.path.write_text(json.dumps(self.data))
+        for _ in range(100):
+            if len(self.router.policy.snapshot()) == 1:
+                break
+            time.sleep(.02)
+        self.api(method="POST", body={**body, "policy": "capacity"})
+        job = self.wait()
+        self.assertEqual(job["status"], "completed", job["message"])
+        _, result = self.api("/api/capacity")
+        self.assertEqual(len(result["groups"]), 1)
+        variants = {(item["policy"], item["replicas"]) for item in result["groups"][0]["series"]}
+        self.assertEqual(variants, {("round_robin", 2), ("capacity", 2), ("capacity", 1)})
+
+    def test_goodput_uses_scheduled_timing_and_counts_dropped_requests(self):
+        targets = {"latency_ms": 500, "ttft_ms": 200, "on_time_percent": 50, "error_percent": 25}
+        rows = [{"completed": True, "scheduled_latency_seconds": .4, "scheduled_ttft_seconds": .1},
+                {"completed": True, "scheduled_latency_seconds": .4, "scheduled_ttft_seconds": .3},
+                {"completed": True, "scheduled_latency_seconds": .4, "scheduled_ttft_seconds": ""},
+                {"completed": False, "error": "client_inflight_limit"}]
+        measured = benchmark.service_summary(rows, 2, targets)
+        self.assertEqual(measured["goodput_rps"], .5)
+        self.assertEqual(measured["on_time_percent"], 25)
+        self.assertEqual(measured["error_percent"], 25)
+        self.assertFalse(measured["meets_targets"])
+
+    def test_dashboard_manual_scale_is_locked_during_benchmarks_and_rollout_blocks_runs(self):
+        target = self.url
+        scaler = Mock()
+        scaler.status.return_value = {"desired": 1, "ready": 1, "settled": True, "uid": "deployment-uid"}
+        scaler.change.return_value = {"requested": 2}
+        dashboard = Router(Config.parse(self.data), results_dir=self.directory, benchmark_target=target, scaler=scaler)
+        dashboard.start()
+        self.stack.callback(dashboard.stop)
+        self.url = serve(self.stack, make_server(dashboard, port=0))
+        body = {"replicas": 2, "current_replicas": 1, "uid": "deployment-uid"}
+        _, status = self.api("/api/scale")
+        self.assertEqual(status["desired"], 1)
+        dashboard.benchmarks.active = True
+        try:
+            with self.assertRaises(urllib.error.HTTPError) as raised:
+                self.api("/api/scale", "POST", body)
+            self.assertEqual(raised.exception.code, 409)
+            scaler.change.assert_not_called()
+        finally:
+            dashboard.benchmarks.active = False
+        status, result = self.api("/api/scale", "POST", body)
+        self.assertEqual((status, result), (202, {"requested": 2}))
+        scaler.change.assert_called_once_with(2, 1, "deployment-uid")
+
+        scaler.status.return_value.update(desired=2, settled=False)
+        _, options = self.api("/api/benchmark/options")
+        self.assertFalse(options["can_run"])
+        self.assertIn("ready and discovered", options["reason"])
+        scaler.status.return_value.update(ready=2, settled=True)
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            self.api(method="POST", body={**self.body, "policy": "round_robin"})
+        self.assertEqual(raised.exception.code, 400)
 
     def test_closed_loop_job_uses_shared_engine_and_persists_results(self):
         original = self.path.read_bytes()

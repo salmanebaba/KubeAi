@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, discovery, endpoints, experiments, results
+from . import __version__, capacity, discovery, endpoints, experiments, results, scaling
 from .config import Config
 from .metrics import Counters, label, signals
 from .policy import Overloaded, Policy, Unavailable
@@ -23,7 +23,7 @@ STATIC = Path(__file__).with_name("static")
 
 
 class Router:
-    def __init__(self, config, config_path=None, results_dir="results"):
+    def __init__(self, config, config_path=None, results_dir="results", benchmark_target=None, scaler=None):
         self.policy = Policy(config)
         self.config_path = Path(config_path) if config_path else None
         self.config_mtime = self.config_path.stat().st_mtime_ns if self.config_path else None
@@ -35,8 +35,9 @@ class Router:
         self.discovered = []
         self.control_error = ""
         self.control_lock = threading.RLock()
+        self.scaler = scaler
         self.run_catalog = results.RunCatalog(self.results_dir)
-        self.benchmarks = experiments.Benchmarks(self)
+        self.benchmarks = experiments.Benchmarks(self, benchmark_target)
 
     def probe(self, replica):
         try:
@@ -229,6 +230,14 @@ def make_server(router, host="127.0.0.1", port=8080):
                 return self.reply(200, router.state())
             if path == "/api/benchmark":
                 return self.reply(200, router.benchmarks.status())
+            if path == "/api/scale":
+                if not router.scaler:
+                    return self.reply(200, {"enabled": False})
+                try:
+                    return self.reply(200, {"enabled": True, "locked": router.benchmarks.active,
+                                            **router.scaler.status()})
+                except scaling.Unavailable as error:
+                    return self.error(503, str(error))
             if path == "/api/benchmark/options":
                 try:
                     return self.reply(200, router.benchmarks.options())
@@ -241,6 +250,8 @@ def make_server(router, host="127.0.0.1", port=8080):
                     return self.error(409, "Cannot load saved endpoint configuration: " + type(error).__name__)
             if path == "/api/runs":
                 return self.reply(200, {"runs": router.runs()})
+            if path == "/api/capacity":
+                return self.reply(200, {"groups": capacity.sweeps(router.runs())})
             if path.startswith("/api/runs/"):
                 detail = router.run_catalog.details(path[len("/api/runs/"):])
                 if detail is None:
@@ -254,6 +265,26 @@ def make_server(router, host="127.0.0.1", port=8080):
             self.error(404, "unknown endpoint")
 
         def do_POST(self):
+            if urlsplit(self.path).path == "/api/scale":
+                if not self.admin_authorized():
+                    return
+                if not router.scaler:
+                    return self.error(403, "Replica management is disabled on this dashboard")
+                try:
+                    body = self.read_json()
+                    if set(body) != {"replicas", "current_replicas", "uid"}:
+                        raise ValueError("Supply the requested replicas and current Deployment state")
+                    with router.control_lock:
+                        if router.benchmarks.active:
+                            raise endpoints.Conflict("Wait for the benchmark to finish before changing replicas.")
+                        result = router.scaler.change(body["replicas"], body["current_replicas"], body["uid"])
+                    return self.reply(202, result)
+                except endpoints.Conflict as error:
+                    return self.error(409, str(error))
+                except (ValueError, TypeError, UnicodeError) as error:
+                    return self.error(400, str(error))
+                except scaling.Unavailable as error:
+                    return self.error(503, str(error))
             if urlsplit(self.path).path == "/api/benchmark":
                 if not self.admin_authorized():
                     return

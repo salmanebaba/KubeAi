@@ -28,7 +28,7 @@ spec:
             - --max-model-len
             - "2048"
             - --gpu-memory-utilization
-            - "0.40"
+            - "0.4"
           ports:
             - name: http
               containerPort: 8000

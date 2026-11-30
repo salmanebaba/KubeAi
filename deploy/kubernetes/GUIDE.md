@@ -4,7 +4,7 @@ This lab runs KubeAI, vLLM and Prometheus in Minikube. Two vLLM Pods serve `Qwen
 
 ```text
 Host benchmark dashboard :18081
-  → port-forward :18080 → KubeAI router Pod → chosen vLLM Pod → physical GPU
+  → benchmark target via port-forward :18080 → KubeAI router Pod → chosen vLLM Pod → physical GPU
   → nvidia-smi on the host samples utilization, VRAM and board power
 ```
 
@@ -148,10 +148,17 @@ if not config_path.exists():
 PY
 
 python3 -m kubeai router --config results/k8s-vllm/router.json \
-  --results results/k8s-vllm --host 127.0.0.1 --port 18081
+  --results results/k8s-vllm --host 127.0.0.1 --port 18081 \
+  --benchmark-target http://127.0.0.1:18080 --scale-minikube-profile kubeai-lab
 ```
 
-Open the [benchmark dashboard](http://127.0.0.1:18081/). Its `minikube-router` row represents the cluster router. Dashboard jobs require a static endpoint, which this host process provides. The dashboard inside the cluster uses dynamic discovery, so it displays live state and leaves the benchmark button disabled. [Dashboard job eligibility](../../kubeai/experiments.py)
+Open the [benchmark dashboard](http://127.0.0.1:18081/). The replica fleet and benchmark form show the measured cluster backends when `--benchmark-target` is configured. Jobs send traffic directly to `18080` and record the selected vLLM Pod. If the cluster router requires a key, supply it through `KUBEAI_BENCHMARK_TARGET_API_KEY` on the benchmark host. [Dashboard job eligibility](../../kubeai/experiments.py)
+
+### Manage replicas from the dashboard
+
+Under **Replica fleet**, use **− Replica** or **+ Replica** to request one or two Pods. The host dashboard sends a `kubectl scale` request for `deployment/kubeai-emulator` in namespace `kubeai` on the selected Minikube profile. Keep the panel open to see the ready and requested counts. A benchmark can begin when the requested rollout is ready and the cluster router has discovered that count. Replica controls are locked while a benchmark runs. [Kubernetes `kubectl scale`](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_scale/)
+
+The buttons change the live Deployment count. The manifest controls model settings and the declared replica count used by a later `apply -k`. To target a renamed vLLM Deployment in the namespace, pass `--scale-deployment DEPLOYMENT_NAME` when starting the host dashboard.
 
 ## Run a hardware benchmark
 
@@ -160,20 +167,22 @@ Open the [benchmark dashboard](http://127.0.0.1:18081/). Its `minikube-router` r
 3. Open **Provenance and local GPU samples**. Enter the model revision and image digest from the [image setup](#2-load-the-router-and-pinned-serving-image) and enable **Sample NVIDIA GPU utilization, VRAM and power on this router host**.
 4. Click **Run benchmark**. Open **Recorded runs → Inspect** for throughput, latency and GPU energy. Artifacts are saved on the host under `results/k8s-vllm/dashboard-benchmarks/`.
 
-Board-power and energy figures cover the whole physical GPU. The host measurements include the local relay and port-forward in the latency path. The host dashboard records `minikube-router` as the selected endpoint. For cluster Pod activity, inspect `/metrics` on port `18080` and compare the per-Pod counters before and after a run.
+Board-power and energy figures cover the whole physical GPU. Benchmarks with `--benchmark-target` include the port-forward in the latency path. Earlier host-dashboard runs used the extra local relay and recorded `minikube-router` as their endpoint. To inspect new per-Pod activity, open **Recorded runs → Inspect → Requests by replica**.
 
 ### Measure shared GPU capacity
 
-The capacity experiment asks when a second replica helps on the GPU already available. Use one cluster policy throughout. The example uses `kubeai`. In [replicas.yaml](replicas.yaml), set `spec.replicas: 1` and `--gpu-memory-utilization` to `"0.40"`. Apply the Kustomization, wait for a ready Pod, and verify the active policy and endpoint count through `18080`. The recorded `1 × 0.75` dashboard baseline used closed-loop traffic. This experiment starts at `1 × 0.40` and uses fixed arrival times.
+The capacity experiment asks when a second replica helps on the GPU already available. Use one cluster policy throughout. The example uses `kubeai`. The lab manifest uses `--gpu-memory-utilization "0.40"` per Pod. Select **− Replica** if two Pods are active, then wait for one ready and discovered Pod. The recorded `1 × 0.75` dashboard baseline used closed-loop traffic. This experiment starts at `1 × 0.40` and uses fixed arrival times.
+
+In the benchmark dashboard, choose **Capacity sweep**. Enter ascending offered rates such as `5, 10, 15, 20`, seconds per rate, the number of repeats and your service targets. Declare `0.40` as the per-replica VRAM fraction for this configuration. A point meets its targets when every repeat achieves the required share of on-time completions and stays within the error limit. On-time completion requires both the first token and the full response before their deadlines, measured from the scheduled arrival. Failures, drops and late completions count against the on-time share. Open **Capacity and scale-out** to see the highest tested pass and the first tested miss. After the benchmark finishes, use **+ Replica**, wait for two ready Pods and repeat with the same settings.
 
 ```bash
-minikube -p kubeai-lab kubectl -- apply -k deploy/kubernetes
+minikube -p kubeai-lab kubectl -- -n kubeai scale deployment/kubeai-emulator --replicas=1
 minikube -p kubeai-lab kubectl -- -n kubeai \
   rollout status deployment/kubeai-emulator --timeout=5m
 curl -fsS http://127.0.0.1:18080/api/state | python3 -m json.tool
 ```
 
-Use a saved trace so both configurations receive the same requests at the same scheduled times. This command creates a pilot trace. Use new filenames for other offered rates, `burst` traces or seeds. Replay every chosen file in every configuration.
+For a CLI replay or a burst experiment, use a saved trace so both configurations receive the same requests at the same scheduled times. This command creates a pilot trace. Use new filenames for other offered rates, `burst` traces or seeds. Replay every chosen file in every configuration.
 
 ```bash
 CAPACITY_TRACE=results/k8s-vllm/workloads/steady-r20-seed42.jsonl
@@ -204,7 +213,7 @@ curl -fsS http://127.0.0.1:18080/api/state \
   | python3 -c 'import json, sys; print(json.load(sys.stdin)["policy"])'
 ```
 
-The selector on `18081` changes the host router’s policy and the run label. To measure cluster routing and retain the selected Pod in the request CSV, use the CLI directly against `18080` for every policy in the comparison. Use the policy verified above and the pinned provenance values.
+With `--benchmark-target`, the form follows the cluster's active policy. Run the same sweep after each cluster policy change and select the matching workload under **Capacity and scale-out** to compare curves. The CLI command below can also replay a saved trace and retain the selected Pod in the request CSV. Use the policy verified above and the pinned provenance values.
 
 ```bash
 CAPACITY_TRACE=results/k8s-vllm/workloads/steady-r20-seed42.jsonl
@@ -215,7 +224,7 @@ python3 -m kubeai benchmark --url http://127.0.0.1:18080 \
   --output results/k8s-vllm/routing
 ```
 
-For controlled comparisons, record the actual cluster policy, Pod set, vLLM flags and workload each time. Keep the same request path across runs. The results viewer requires a separately controlled fleet for comparisons with dynamic discovery. Use the CLI artifacts for analysis. [Measurement rules](../../README.md#measurement-rules-and-limits)
+For controlled comparisons, record the actual cluster policy, Pod set, vLLM flags and workload each time. Keep the same request path across runs. The dashboard checks target snapshots before, during and after each run and excludes sweeps with detected routing or fleet changes from grouped results. The CLI artifacts remain available for analysis. [Measurement rules](../../README.md#measurement-rules-and-limits)
 
 ## Stop and restart
 
@@ -247,7 +256,8 @@ From the project root in **terminal 2**, reopen the benchmark dashboard with the
 
 ```bash
 python3 -m kubeai router --config results/k8s-vllm/router.json \
-  --results results/k8s-vllm --host 127.0.0.1 --port 18081
+  --results results/k8s-vllm --host 127.0.0.1 --port 18081 \
+  --benchmark-target http://127.0.0.1:18080 --scale-minikube-profile kubeai-lab
 ```
 
 ## Troubleshooting

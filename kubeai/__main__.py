@@ -6,7 +6,7 @@ import logging
 import os
 from pathlib import Path
 
-from . import benchmark, demo, emulator, gpu, placement, workload
+from . import benchmark, demo, emulator, endpoints, gpu, placement, scaling, workload
 from .config import Config, POLICIES
 from .router import Router, make_server
 
@@ -19,6 +19,9 @@ def main():
     router.add_argument("--host", default="127.0.0.1")
     router.add_argument("--port", type=int, default=8080)
     router.add_argument("--results", default="results")
+    router.add_argument("--benchmark-target", help="loopback URL of a separate KubeAI router for dashboard benchmarks")
+    router.add_argument("--scale-minikube-profile", help="enable manual replica management in the named Minikube profile")
+    router.add_argument("--scale-deployment", default="kubeai-emulator", help="managed vLLM Deployment in namespace kubeai")
     emu = sub.add_parser("emulator", help="serve a synthetic replica; no GPU used")
     emu.add_argument("--host", default="127.0.0.1")
     emu.add_argument("--port", type=int, default=8001)
@@ -100,7 +103,12 @@ def main():
         else:
             service = None
             if command == "router":
-                service = Router(Config.load(args["config"]), args["config"], args["results"])
+                scaler = None
+                if args["scale_minikube_profile"]:
+                    if not args["benchmark_target"] or not endpoints.loopback(args["host"]):
+                        raise ValueError("Minikube replica controls require --benchmark-target and a loopback dashboard host")
+                    scaler = scaling.MinikubeScaler(args["scale_minikube_profile"], args["scale_deployment"])
+                service = Router(Config.load(args["config"]), args["config"], args["results"], args["benchmark_target"], scaler)
                 service.start()
                 server = make_server(service, args["host"], args["port"])
             elif command == "gpu-exporter":

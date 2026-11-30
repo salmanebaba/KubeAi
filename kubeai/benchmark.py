@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
-from . import __version__, energy, workload
+from . import __version__, capacity, energy, workload
 from .metrics import signals
 from .transport import get_json, open_url, validate_chat
 
@@ -141,13 +141,35 @@ def summarize(rows, elapsed, **metadata):
             "by_replica": dict(Counter(r["replica"] for r in completed))}
 
 
+def service_summary(rows, elapsed, targets):
+    completed = [row for row in rows if row["completed"]]
+    latency = [row["scheduled_latency_seconds"] for row in completed]
+    ttft = [row["scheduled_ttft_seconds"] for row in completed if row["scheduled_ttft_seconds"] != ""]
+    on_time = sum(
+        row["scheduled_latency_seconds"] <= targets["latency_ms"] / 1000
+        and row["scheduled_ttft_seconds"] != ""
+        and row["scheduled_ttft_seconds"] <= targets["ttft_ms"] / 1000
+        for row in completed
+    )
+    on_time_percent = 100 * on_time / len(rows) if rows else 0
+    error_percent = 100 * (len(rows) - len(completed)) / len(rows) if rows else 0
+    return {"goodput_rps": on_time / elapsed if elapsed else 0, "on_time": on_time,
+            "on_time_percent": on_time_percent, "error_percent": error_percent,
+            "latency_p95_seconds": quantile(latency, .95), "ttft_p95_seconds": quantile(ttft, .95),
+            "meets_targets": bool(rows) and on_time_percent >= targets["on_time_percent"]
+            and error_percent <= targets["error_percent"]}
+
+
 class Telemetry:
-    def __init__(self, directory, urls, api_key="", interval=1.0, gpu=False, auth_origin="", metrics_headers=None):
+    def __init__(self, directory, urls, api_key="", interval=1.0, gpu=False, auth_origin="", metrics_headers=None,
+                 expected_fleet=None):
         self.directory, self.urls, self.api_key = Path(directory), urls, api_key
         self.interval, self.gpu = interval, gpu
         parsed = urlsplit(auth_origin)
         self.auth_origin = (parsed.scheme, parsed.netloc)
+        self.state_url = auth_origin.rstrip("/") + "/api/state"
         self.metrics_headers = metrics_headers or {}
+        self.expected_fleet = expected_fleet
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self.loop, daemon=True)
         self.primed = False
@@ -178,6 +200,19 @@ class Telemetry:
     def loop(self):
         with (self.directory / "telemetry.jsonl").open("a" if self.primed else "w") as file:
             while not self.stop_event.is_set():
+                if self.expected_fleet is not None:
+                    record = {"timestamp_unix": time.time(), "source": "router_state"}
+                    try:
+                        state = get_json(self.state_url, timeout=1,
+                                         headers={"Authorization": "Bearer " + self.api_key} if self.api_key else {})
+                        record["fleet_changed"] = capacity.fleet(state) != self.expected_fleet
+                        queues = [replica.get("metrics", {}).get("waiting") if replica.get("metrics_fresh") else None
+                                  for replica in state["replicas"]]
+                        if queues and all(type(queue) in (int, float) and math.isfinite(queue) for queue in queues):
+                            record["signals"] = {"waiting": sum(queues)}
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+                        record.update(fleet_changed=True, error=type(error).__name__)
+                    file.write(json.dumps(record) + "\n")
                 for url in self.urls:
                     record = {"timestamp_unix": time.time(), "source": url}
                     try:
@@ -234,7 +269,8 @@ def capture_prometheus(url, start, end, directory):
 def run(url, output="results", trace_path=None, concurrency=4, duration=30.0, seed=42, warmup=2, stream=True,
         metrics_urls=None, prometheus_url=None, gpu=False, environment="unverified", policy="direct",
         model="Qwen/Qwen3-0.6B", model_revision="unknown", image_digest="unknown", hourly_cost=None,
-        api_key="", timeout=60, max_inflight=128, request_path=None, stop_event=None, metrics_headers=None):
+        api_key="", timeout=60, max_inflight=128, request_path=None, stop_event=None, metrics_headers=None,
+        service_targets=None, expected_fleet=None):
     stop_event = stop_event or threading.Event()
     if concurrency < 1 or duration <= 0 or max_inflight < 1 or warmup < 0 or timeout <= 0:
         raise ValueError("concurrency, duration, max_inflight and timeout must be positive; warmup nonnegative")
@@ -250,6 +286,8 @@ def run(url, output="results", trace_path=None, concurrency=4, duration=30.0, se
         router_before = get_json(url.rstrip("/") + "/api/state", timeout=2, headers=headers)
     except Exception:
         pass  # A direct vLLM endpoint has no KubeAI state API.
+    if expected_fleet is not None and capacity.fleet(router_before) != expected_fleet:
+        raise ValueError("The target policy or replica fleet changed before the benchmark")
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + policy + "-" + uuid.uuid4().hex[:8]
     directory = Path(output) / run_id
     directory.mkdir(parents=True)
@@ -290,7 +328,7 @@ def run(url, output="results", trace_path=None, concurrency=4, duration=30.0, se
                 "prometheus_url": prometheus_url, "timeout_seconds": timeout}
     manifest["router_state_before"] = router_before
     with Telemetry(directory, manifest["metrics_urls"], api_key, interval=interval,
-                   gpu=gpu, auth_origin=url, metrics_headers=metrics_headers):
+                   gpu=gpu, auth_origin=url, metrics_headers=metrics_headers, expected_fleet=expected_fleet):
         started, tick = time.time(), time.monotonic()
         manifest.update(start_unix=started, start_utc=utc(started), start_monotonic_seconds=tick)
         write_json(directory / "manifest.json", manifest)
@@ -345,6 +383,9 @@ def run(url, output="results", trace_path=None, concurrency=4, duration=30.0, se
     actual_policy = observed[0] if len(observed) == 1 else ("mixed" if observed else policy)
     summary = summarize(rows, elapsed, environment=environment, policy=actual_policy, mode=mode, trace_sha256=digest,
                         start_utc=utc(started), run_id=run_id, source_sha256=manifest["source_sha256"])
+    if service_targets is not None:
+        summary["service"] = service_summary(rows, elapsed, service_targets)
+        manifest["service_targets"] = service_targets
     if stop_event.is_set():
         summary.update(interrupted=True, valid_for_comparison=False)
         manifest.update(interrupted=True, planned_requests=len(entries) if trace_path else None)
@@ -352,11 +393,12 @@ def run(url, output="results", trace_path=None, concurrency=4, duration=30.0, se
         summary["cost_model_hourly_usd"] = hourly_cost
         summary["estimated_cost_per_completed_usd"] = hourly_cost * elapsed / 3600 / summary["completed"] if summary["completed"] else None
     # Largest sampled value, never presented as the actual continuous peak.
-    peaks, gpu_records = {}, []
+    peaks, gpu_records, fleet_changed = {}, [], False
     for line in (directory / "telemetry.jsonl").read_text().splitlines():
         record = json.loads(line)
         if record.get("source") == "nvidia-smi":
             gpu_records.append(record)
+        fleet_changed = fleet_changed or record.get("fleet_changed", False)
         for key, value in record.get("signals", {}).items():
             if key in ("waiting", "running", "kv"):
                 peaks[key] = max(peaks.get(key, 0), value)
@@ -368,6 +410,16 @@ def run(url, output="results", trace_path=None, concurrency=4, duration=30.0, se
         manifest["router_state_after"] = get_json(url.rstrip("/") + "/api/state", timeout=2, headers=headers)
     except Exception:
         manifest["router_state_after"] = None
+    if expected_fleet is not None:
+        names = {replica["name"] for replica in expected_fleet["replicas"]}
+        try:
+            stable = capacity.fleet(manifest["router_state_after"]) == expected_fleet
+        except (ValueError, TypeError, KeyError):
+            stable = False
+        if stable and not fleet_changed and {row["replica"] for row in rows if row["replica"]} <= names:
+            manifest["verified_fleet"] = expected_fleet
+        else:
+            summary.update(valid_for_comparison=False, fleet_changed=True)
     summary["gpu_energy"] = energy.estimate(gpu_records, manifest, summary)
     write_json(directory / "manifest.json", manifest)
     write_json(directory / "summary.json", summary)

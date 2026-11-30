@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from kubeai import results, workload
+from kubeai import capacity, results, workload
 
 
 class ResultComparisonTests(unittest.TestCase):
@@ -18,6 +18,22 @@ class ResultComparisonTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.catalog = results.RunCatalog(self.root)
         self.sequence = 0
+
+    def test_discovery_comparison_requires_verified_unchanged_fleet(self):
+        state = {"policy": "kubeai", "configuration": {"policy": "kubeai", "replicas": [],
+                 "discovery": {"service": "vllm"}}, "replicas": [
+                     {"name": "pod-a", "url": "http://10.0.0.1:8000", "models": ["model"], "capacity": 2, "healthy": True},
+                     {"name": "pod-b", "url": "http://10.0.0.2:8000", "models": ["model"], "capacity": 2, "healthy": True}]}
+        manifest = {"router_state_before": state, "router_state_after": copy.deepcopy(state)}
+        with self.assertRaises(ValueError):
+            results.routing_context(manifest, "hardware")
+        manifest["verified_fleet"] = capacity.fleet(state)
+        routing, replica_count = results.routing_context(manifest, "hardware")
+        self.assertEqual(replica_count, 2)
+        self.assertEqual(routing["configuration"]["resolved_replicas"][1]["name"], "pod-b")
+        manifest["router_state_after"]["replicas"][1]["name"] = "pod-c"
+        with self.assertRaises(ValueError):
+            results.routing_context(manifest, "hardware")
 
     def saved(self, policy="round_robin", mode="closed_loop", environment="emulator", change=None, summary=None):
         self.sequence += 1

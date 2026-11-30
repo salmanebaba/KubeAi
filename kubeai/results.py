@@ -10,7 +10,7 @@ import statistics
 import threading
 from pathlib import Path
 
-from . import energy
+from . import capacity, energy
 
 
 def finite(value):
@@ -174,7 +174,12 @@ def routing_context(manifest, environment):
         value = copy.deepcopy(before)
         value.pop("policy", None)
         if value.get("discovery"):
-            raise ValueError("Dynamic endpoint discovery needs a separately controlled comparison")
+            verified = manifest.get("verified_fleet")
+            if (not verified or verified != capacity.fleet(manifest["router_state_before"])
+                    or verified != capacity.fleet(manifest["router_state_after"])):
+                raise ValueError("Dynamic endpoint discovery needs a separately controlled comparison")
+            value["resolved_replicas"] = verified["replicas"]
+            return {"kind": "router", "configuration": value}, len(verified["replicas"])
         replicas = value.get("replicas")
         if not isinstance(replicas, list) or not replicas:
             raise ValueError("Replica configuration is missing")
@@ -253,7 +258,7 @@ def enrich(summary, directory, manifest):
         context.update(endpoint_count=count, target_kind=routing["kind"] if routing else None, routing=routing)
         if routing is None:
             missing.append("endpoint setup")
-    except (ValueError, TypeError, AttributeError):
+    except (ValueError, TypeError, KeyError, AttributeError):
         routing = None
         invalid = True
         warnings.append("Endpoint configuration was not stable or fully recorded.")
@@ -292,6 +297,24 @@ def enrich(summary, directory, manifest):
             "gpu_sampling": manifest.get("gpu_telemetry_requested"), "observed_host_gpus": hardware,
             "gpu_energy_measurement": manifest.get("gpu_energy_measurement"),
             "benchmark_host": {key: manifest.get(key) for key in ("platform", "python", "cpu_count")}}
+        sweep = manifest.get("capacity_sweep")
+        if (isinstance(sweep, dict) and manifest.get("verified_fleet") and routing
+                and routing["kind"] == "router" and finite(sweep.get("rate"))
+                and type(sweep.get("repeats")) is int and sweep["repeats"] >= 1
+                and isinstance(summary.get("service"), dict) and "meets_targets" in summary["service"]):
+            signature["vram_budget"] = sweep.get("vram_budget")
+            protocol = {key: value for key, value in signature.items() if key not in ("input_hash", "routing", "vram_budget")}
+            config = routing["configuration"]
+            profiles = [{key: value for key, value in replica.items() if key not in ("name", "url")}
+                        for replica in config.get("replicas", [])]
+            protocol.update(url=manifest.get("url"), router={key: value for key, value in config.items()
+                                                             if key not in ("replicas", "resolved_replicas")},
+                            profiles=sorted({fingerprint(profile) for profile in profiles}),
+                            sweep={key: sweep.get(key) for key in ("rates", "seed", "duration", "model")},
+                            service_targets=manifest.get("service_targets"))
+            context["capacity"] = {"id": fingerprint(protocol), "protocol": protocol, "rate": sweep["rate"],
+                                   "repeats": sweep["repeats"], "vram_budget": sweep.get("vram_budget"),
+                                   "exploratory": exploratory}
         if exploratory:
             # Only missing provenance is relaxed. Known, conflicting values still separate groups.
             for key in ("model_revision", "image_digest"):
@@ -320,8 +343,8 @@ class RunCatalog:
         if len(matches) != 1:
             return None
         run = matches[0]
-        names = tuple(replica["name"] for replica in
-                      (run["context"].get("routing") or {}).get("configuration", {}).get("replicas", []))
+        config = (run["context"].get("routing") or {}).get("configuration", {})
+        names = tuple(replica["name"] for replica in [*config.get("replicas", []), *config.get("resolved_replicas", [])])
         with self.lock:
             paths = [path.parent / "requests.csv" for path in self._paths() if path.parent.name == run_id]
             if len(paths) != 1:

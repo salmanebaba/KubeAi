@@ -30,7 +30,7 @@ The current prototype routes requests, discovers ready Pods and records local ha
 | Area | Current implementation | Remaining work |
 | --- | --- | --- |
 | Routing | OpenAI-compatible JSON/SSE proxy; Round robin, Capacity and KubeAI policies; health/model checks; atomic local reservations and failure cooldown | Calibrate estimates and weights; isolate the contribution of each signal |
-| Experiments | Closed-loop workers, seeded arrival traces, raw requests, manifests, streaming TTFT and repeated comparisons | Broader loads, seeds, models, saturation tests and controlled single-versus-multiple-replica experiments |
+| Experiments | Closed-loop workers, saved arrival traces and dashboard capacity sweeps with service targets and verified fleet snapshots | Run controlled shared-GPU comparisons and extend them across loads, models and physical GPUs |
 | Energy | Optional GPU utilization, VRAM and board-power samples; coverage-aware gross energy estimates | Independent validation and remote/multi-GPU measurement |
 | Dashboard | Endpoint editing, connection tests, one background benchmark at a time, saved comparisons and six interactive charts | Further research views as needed; no overall evaluation score is implemented |
 | Placement | First-fit/best-fit recommendations and optional Kubernetes Pod generation | Live placement validation and coordination with changing allocations |
@@ -53,7 +53,9 @@ For an existing lab, start the same profile with `minikube start -p kubeai-lab`,
 | `http://127.0.0.1:18080/` | Cluster dashboard with discovered vLLM Pods, active cluster policy and per-Pod metrics |
 | `http://127.0.0.1:18081/` | Host dashboard for launching benchmarks and sampling GPU utilization, VRAM and power |
 
-The host dashboard sends requests through port `18080`. Its single endpoint represents the in-cluster KubeAI router, which chooses a vLLM Pod for each request. Change the policy in `deploy/kubernetes/router.json` when comparing cluster routing policies. [Benchmark and policy controls](deploy/kubernetes/GUIDE.md#run-a-hardware-benchmark)
+Start the host dashboard with `--benchmark-target http://127.0.0.1:18080` to send benchmark traffic directly to the cluster router and record its actual policy and Pods. The **Capacity sweep** workload runs a list of offered rates and charts on-time throughput, scheduled P95/TTFT, sampled queue and energy. Change `deploy/kubernetes/router.json` between runs to compare cluster policies. [Benchmark and policy controls](deploy/kubernetes/GUIDE.md#run-a-hardware-benchmark)
+
+The host dashboard can also request one or two replicas from the `kubeai-lab` Deployment with `--scale-minikube-profile kubeai-lab`. Use **− Replica** or **+ Replica** under **Replica fleet** and wait for the rollout before running a benchmark. [Replica controls](deploy/kubernetes/GUIDE.md#manage-replicas-from-the-dashboard)
 
 ## How routing works
 
@@ -241,7 +243,7 @@ For Minikube, open the **host** dashboard on port `18081` and follow the [Kubern
 1. Use a healthy dedicated fleet and apply/discard endpoint drafts first.
 2. Select **Emulator** or **Hardware** to describe the actual endpoints. The label does not switch servers.
 3. Choose a model and one routing policy.
-4. Choose **Closed-loop workers** or **Saved arrival trace**.
+4. Choose **Closed-loop workers**, **Saved arrival trace** or **Capacity sweep**. Capacity sweeps generate steady seeded traces at the selected offered rates and evaluate the entered deadlines and error limit.
 5. Set warm-up and, for hardware, fill declared model revision and serving-image digest. For the pinned setup, use the values of `MODEL_REVISION` and `VLLM_IMAGE` above.
 6. Optionally enable **Sample NVIDIA GPU utilization, VRAM and power on this router host**.
 7. Select **Run benchmark** and wait for the saved run path.
