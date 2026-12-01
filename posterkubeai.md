@@ -3,9 +3,27 @@
 **Adaptive Routing and Replica Management for Efficient LLM Inference**
 
 Authors: Y. Najmi, S. Baba, N. Elmarzouqy, A. Ezzhar  
-Project snapshot: 29 November 2026
+Project snapshot: 30 November 2026
 
 This document explains the research vision, current implementation, experimental methodology, preliminary results and next steps. It supports the poster and oral presentation; installation commands remain in the [main README](README.md).
+
+## Recommended printed poster
+
+**KubeAI — Telemetry-Aware Routing for LLM Inference**
+
+*When does adding an inference replica help?*
+
+1. **Opening.** Explain that inference demand changes and that the service must respond on time with limited GPU resources.
+2. **Architecture.** Draw requests entering the KubeAI router and going to one of two vLLM Pods. Show both Pods on the same physical GPU. Label the return arrows with vLLM queue and KV-cache telemetry.
+3. **Main figure.** Plot the share of on-time requests against offered requests/s. Show the three configurations, the 95% target line and individual repeats. Identify the model, RTX 4070 Laptop GPU, Minikube and service deadlines in the caption. Give the two-Pod result at 140 requests/s as the main callout.
+4. **Conclusion and next work.** State what the shared-GPU comparison measured. Mark the comparison of the three cluster routing policies under steady and burst traffic as the next experiment. Present the 15 November routing figures as exploratory if they are included.
+5. **QR.** Publish a public companion page with the architecture, results, demo video and repository link. The intended URL is `https://kubeai.salmanebaba.page`, using Cloudflare Pages and a custom subdomain. Deployment and a 4G/5G phone test come before generating the printed QR. Demonstrate the live benchmark dashboard on the stand laptop. [Cloudflare Pages domain setup](https://developers.cloudflare.com/pages/configuration/custom-domains/) · [Live demo](docs/DEMO.md#real-gpu-demonstration-on-minikube)
+
+**Suggested main callout**
+
+> At 140 requests/s, one replica with a 0.80 VRAM budget delivered 99.6% of requests on time. Two replicas with 0.40 each on the same GPU delivered 79.4%.
+
+Both configurations had zero drops and zero failures at that load. Their mean per-run end-to-end P95 values were **0.68 s** and **1.41 s** respectively. [Capacity protocol and all repeats](docs/PROGRESS.md#shared-gpu-capacity-results)
 
 ## 1. Introduction and motivation
 
@@ -135,14 +153,14 @@ Two workload modes answer different questions:
 - **Closed-loop workers:** each worker sends another request after its previous request finishes. This measures throughput at a selected concurrency; faster policies can complete more requests.
 - **Fixed-arrival traces:** requests have predefined arrival times. This supports comparisons under the same external demand, including queue growth and overload behavior.
 
-The reported 15 November routing campaign used closed-loop workloads. The next replica-count experiment uses fixed arrival times to hold offered demand constant across configurations.
+The 15 November routing campaign used closed-loop workloads. The completed 29–30 November replica experiment used fixed-arrival traces to hold offered traffic constant. The next in-cluster routing campaign also uses fixed arrivals.
 
-| Planned comparison | Decision evaluated |
-| --- | --- |
-| `1 × 0.40` versus `2 × 0.40` on one GPU | Whether adding an instance with the same per-instance budget helps under the same offered load |
-| `1 × 0.80` versus `2 × 0.40` on one GPU, if the single-instance setting is stable | Whether one or two instances serve better at the same nominal total VRAM budget |
-| Three routing policies with two fixed replicas | Whether queue and KV-cache signals improve service over Round robin and Capacity |
-| One active physical GPU versus two | When scale-out on a separate GPU improves latency, reliability or goodput enough to justify its energy or cost |
+| Comparison | Question | Status |
+| --- | --- | --- |
+| `1 × 0.40` versus `2 × 0.40` on one GPU | Does adding an instance help at the same per-instance setting? | Measured |
+| `1 × 0.80` versus `2 × 0.40` on one GPU | How do the two configurations behave at the same nominal total VRAM budget? | Measured |
+| Three routing policies with two fixed replicas | Do queue and KV-cache signals improve service over Round Robin and Capacity? | Next |
+| One active physical GPU versus two | When does a second physical GPU improve service? | Deferred |
 
 ### Recorded hardware protocol
 
@@ -171,7 +189,7 @@ The missing deployment provenance makes this an **exploratory comparison**. Late
 | Metric | Interpretation |
 | --- | --- |
 | Completed requests/s | Delivered protocol completions divided by measured duration, including drain |
-| Goodput | Successful requests that meet the chosen per-request latency targets divided by measured duration. Derive this from `requests.csv` for the planned study. |
+| Goodput | Successful requests that meet the chosen per-request latency targets divided by measured duration. Fixed-arrival sweeps record it in `summary.json`. |
 | P50 / P95 latency | Median / 95th percentile of completed-request latency |
 | TTFT P95 | 95th percentile of time until the first generated streaming content |
 | Failures and drops | Request failures and requests rejected by client dispatch limits |
@@ -188,6 +206,12 @@ Physical GPUs are counted once per UUID even when multiple replicas share them. 
 Dashboard bars show means of per-run values; dots show individual runs. A mean P95 is not a percentile calculated by pooling all requests. Missing values remain unavailable rather than becoming zero.
 
 ## 8. Preliminary results
+
+### Shared-GPU capacity in Minikube
+
+The capacity campaign ran **60 instrumented trials** across four jobs using Qwen3-0.6B and the same physical RTX 4070 Laptop GPU. It kept the KubeAI policy fixed, replayed the same trace per offered rate and measured deadlines of **300 ms for the first token** and **1,000 ms for the full response**. At 140 requests/s, `1 × 0.40` passed **5/6** trials, `1 × 0.80` passed **3/3**, and `2 × 0.40` passed **0/3**. A trial passed when at least 95% of requests were on time and at most 1% failed or dropped. These measurements describe the tested workload and GPU. [Full table and evidence](docs/PROGRESS.md#shared-gpu-capacity-results)
+
+### Exploratory routing outside Minikube
 
 The following values are means across three runs per policy from the exploratory 15 November shared-GPU routing campaign outside Minikube.
 
@@ -209,7 +233,7 @@ Across the nine runs, **5,589 of 5,589 recorded requests completed**, with **zer
 
 Mean total energy per run was approximately **2,176 J** for Round robin, **2,167 J** for Capacity and **2,209 J** for KubeAI. KubeAI used about **1.5% more total energy than Round robin**, while delivering more completed requests. The efficiency improvement concerns energy per unit of work; it does not mean lower absolute GPU power or total energy.
 
-### Recommended poster wording
+### Wording for an optional exploratory routing callout
 
 > In exploratory tests, KubeAI achieved approximately 36% higher throughput and 25% lower GPU energy per completed request than Round robin.
 
@@ -217,13 +241,13 @@ Suggested figure caption:
 
 > Qwen3-0.6B · 1 GPU · 2 replicas · 6 workers · 30 s · 3 runs per policy. Exploratory results; model revision and image digest unrecorded.
 
-Use the throughput and energy-per-request graphs together. Label the units, repetition count and reference baseline explicitly. These figures describe the measured configuration, not a promised general improvement.
+For this optional callout, show throughput with energy per completed request. Label the units, repetition count and Round Robin baseline. These figures apply to the exploratory configuration above.
 
 ### Evidence and reproducibility
 
 The [progress report](docs/PROGRESS.md#evidence-locations) links all nine raw summaries and records the source/input hashes. Each run directory contains the manifest, exact inputs, request CSV and raw telemetry. The dashboard comparison group begins `6d82d7fc`.
 
-The 29 November Minikube checkpoint verified two healthy vLLM Pods sharing one physical GPU. Three earlier `1 × 0.75` closed-loop runs completed 2,165 requests with zero errors or drops. Those runs establish a single-replica baseline for their measurement path. The new fixed-arrival capacity experiment is pending. [Minikube results](docs/PROGRESS.md#live-minikube-gpu-checkpoint)
+Three earlier Minikube `1 × 0.75` closed-loop runs completed 2,165 requests with zero errors or drops. Those runs establish a single-replica baseline for the earlier host-relay measurement path. [Earlier baseline](docs/PROGRESS.md#single-replica-baseline)
 
 Raw results are local and ignored by version control by default. Share complete run directories with the report when reproducible evidence is needed; a fresh checkout may not include them.
 
@@ -239,7 +263,7 @@ The main limits are:
 - Shared GPU compute, batching, cache behavior, temperatures and clocks can affect measurements.
 - Router warm-up does not guarantee equal warm-up of each physical replica.
 - High output truncation and no semantic answer-quality evaluation.
-- No controlled one-versus-two-replica result, independent multi-GPU scaling result or measured cloud-cost reduction.
+- The fixed-arrival capacity experiment covers one shared GPU. Independent-GPU scaling and cloud cost remain unmeasured.
 - No automatic replica lifecycle, production service target or overall algorithm ranking score.
 
 ## 10. What has been implemented
@@ -250,7 +274,7 @@ The main limits are:
 | Telemetry | vLLM queue/running/KV observations; optional physical-memory exporter; local GPU sampling |
 | Benchmark engine | Closed-loop workers, saved arrival traces, warm-up, per-request outcomes and manifests |
 | Endpoint administration | Configure local/cloud serving URLs, probe model availability and persist valid settings |
-| Dashboard | Saved comparison contexts, individual-run inspection and six interactive performance/energy charts |
+| Dashboard | Saved comparisons, individual-run inspection, capacity curves and manual one- or two-Pod controls |
 | Energy analysis | Coverage-aware integration, per-device accounting and normalized metrics |
 | Placement | First-fit/best-fit recommendations and optional Kubernetes Pod generation |
 | Deployment support | Local Python, Docker/Compose and live Minikube with EndpointSlice discovery and two vLLM Pods on a shared GPU |
@@ -261,13 +285,10 @@ Placement recommendations are advisory. The existing code verification checkpoin
 
 | Priority | Next step | Expected evidence or deliverable |
 | --- | --- | --- |
-| 1 | Freeze deployment provenance and benchmark controls | Actual image/model revisions, serving flags, hardware identity, input hashes and direct per-replica warm-up |
-| 2 | Define service and output-quality requirements | Agreed P95/TTFT limits, acceptable failure/drop rates and truncation interpretation |
-| 3 | Compare one and two replicas on the shared GPU | `1 × 0.40` and `2 × 0.40` under steady and burst traces, with optional `1 × 0.80` control |
-| 4 | Compare routing policies with the fleet fixed | Repeated trials with per-Pod request data and an external-router baseline in a follow-up campaign |
-| 5 | Scale across two physical GPUs | Change in service, startup delay, failures during transition, energy and billed resource time on a cloud testbed |
-| 6 | Validate replica-management recommendations and placement | Keep, add or remove decisions based on sustained demand, service targets, startup time and fresh capacity inventory |
-| 7 | Evaluate automatic actuation | Controlled scale-out and scale-in after recommendations are validated |
+| 1 | Compare the three cluster routing policies with the fleet fixed | Repeated runs across 60, 80, 100 and 120 requests/s, pinned provenance and per-Pod request data |
+| 2 | Replay burst traffic with each policy | Goodput, latency, drops and energy under the same arrival trace |
+| 3 | Finish the printed poster and public companion page | Capacity figure and architecture artwork, with a tested HTTPS QR destination |
+| Later | Scale across two physical GPUs and validate placement recommendations | Service outcomes, readiness delay and board energy when adding an independent replica |
 
 Success means a reproducible evaluation and defensible decisions about performance, energy and resource allocation. It does not require every workload to favor KubeAI.
 
@@ -291,6 +312,6 @@ The main implementation uses Python 3.11+ with standard-library runtime dependen
 
 ## 13. Conclusion
 
-KubeAI provides a working platform for comparing inference routing policies with performance and GPU-energy measurements. Its preliminary shared-GPU campaign observed higher throughput and lower energy per completed request for KubeAI than Round robin, within a limited exploratory setting.
+KubeAI routes real vLLM inference in Kubernetes and measures latency, request outcomes and GPU energy. In the fixed-arrival experiment, two vLLM Pods sharing one physical GPU had a lower on-time share than either single-Pod configuration at every tested rate.
 
-The next stage measures when a second vLLM replica helps on a shared GPU. The following stage tests when capacity on a second physical GPU improves service enough to justify its energy or cost. These measurements will support replica-count and placement recommendations, followed by evaluated automation.
+The next stage measures the routing contribution with both Pods and the offered traffic held fixed. Those results will show whether any of the three policies delivers more requests on time for the workloads in this lab.

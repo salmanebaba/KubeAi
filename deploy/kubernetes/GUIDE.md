@@ -171,6 +171,8 @@ Board-power and energy figures cover the whole physical GPU. Benchmarks with `--
 
 ### Measure shared GPU capacity
 
+The completed campaign used **Capacity sweep** with KubeAI fixed and three serving configurations on one GPU. It measured 120–200 offered requests/s and retained the on-time share, latency, failures, drops and board energy. [Recorded results and protocol](../../docs/PROGRESS.md#shared-gpu-capacity-results)
+
 The capacity experiment asks when a second replica helps on the GPU already available. Use one cluster policy throughout. The example uses `kubeai`. The lab manifest uses `--gpu-memory-utilization "0.40"` per Pod. Select **− Replica** if two Pods are active, then wait for one ready and discovered Pod. The recorded `1 × 0.75` dashboard baseline used closed-loop traffic. This experiment starts at `1 × 0.40` and uses fixed arrival times.
 
 In the benchmark dashboard, choose **Capacity sweep**. Enter ascending offered rates such as `5, 10, 15, 20`, seconds per rate, the number of repeats and your service targets. Declare `0.40` as the per-replica VRAM fraction for this configuration. A point meets its targets when every repeat achieves the required share of on-time completions and stays within the error limit. On-time completion requires both the first token and the full response before their deadlines, measured from the scheduled arrival. Failures, drops and late completions count against the on-time share. Open **Capacity and scale-out** to see the highest tested pass and the first tested miss. After the benchmark finishes, use **+ Replica**, wait for two ready Pods and repeat with the same settings.
@@ -205,15 +207,38 @@ After the steady-configuration runs, use a separate rising-load replay to measur
 
 ### Compare policies inside the cluster
 
-Keep two ready vLLM Pods at `0.40` each and replay the same traces for all policies. Set the top-level `policy` in [router.json](router.json) to `round_robin`, `capacity` or `kubeai`. Apply the Kustomization between runs and verify the new policy through the cluster API before sending traffic. ConfigMap projection may take time.
+This is the next experiment after the replica configuration campaign. Keep two ready vLLM Pods at `0.40` each and use the same offered traffic for every policy. **Capacity sweep** is the workload mode that controls offered traffic. **Capacity** is the policy that ranks backends by in-flight work relative to their configured capacity. Closed-loop workers instead hold client concurrency fixed, with each worker sending again after it receives a response.
+
+The repository declares two Pods and starts with `kubeai`. Set the top-level `policy` in [router.json](router.json) to `kubeai`, `round_robin` or `capacity` before each benchmark job. Apply the Kustomization and check the cluster API for the intended policy and two healthy replicas. ConfigMap projection may take time.
 
 ```bash
 minikube -p kubeai-lab kubectl -- apply -k deploy/kubernetes
 curl -fsS http://127.0.0.1:18080/api/state \
-  | python3 -c 'import json, sys; print(json.load(sys.stdin)["policy"])'
+  | python3 -c 'import json, sys; s=json.load(sys.stdin); print(s["policy"], sum(r["healthy"] for r in s["replicas"]), "healthy replicas")'
 ```
 
-With `--benchmark-target`, the form follows the cluster's active policy. Run the same sweep after each cluster policy change and select the matching workload under **Capacity and scale-out** to compare curves. The CLI command below can also replay a saved trace and retain the selected Pod in the request CSV. Use the policy verified above and the pinned provenance values.
+On the host dashboard at `18081`, use the following settings for all jobs. With `--benchmark-target`, the policy shown in the form follows the active cluster policy.
+
+| Setting | Value |
+| --- | --- |
+| Workload mode, environment, model | **Capacity sweep**, **Hardware**, `Qwen/Qwen3-0.6B` |
+| Offered rates | `60,80,100,120` requests/s |
+| Duration and repetitions | 30 seconds per rate, one repeat per job |
+| Seed, warm-up, client limit | 42, two warm-up requests per model, 128 in-flight requests |
+| Service targets | First token within 300 ms, full response within 1,000 ms, at least 95% on time and at most 1% failures and drops combined |
+| GPU and provenance | GPU sampling enabled, declared VRAM `0.40`, model and image values from the [pinned setup](#2-load-the-router-and-pinned-serving-image) |
+
+The first job is KubeAI and yields four runs. Rotate policy order across three rounds to give each policy one turn in each position. The full campaign yields 36 runs.
+
+| Round | Policy order |
+| --- | --- |
+| 1 | KubeAI → Round Robin → Capacity |
+| 2 | Round Robin → Capacity → KubeAI |
+| 3 | Capacity → KubeAI → Round Robin |
+
+Compare the three policy curves under **Capacity and scale-out** for the matching workload. Use goodput in on-time requests/s, end-to-end and first-token P95, errors and drops. Retain per-Pod request counts to help explain the results. For energy per on-time response, divide the summed board joules by the summed count of on-time requests for the same policy and offered rate.
+
+Use the saved-trace mode or the CLI for the follow-up burst. Replay the same saved trace and preserve the selected Pod in the request CSV. The command below shows a replay with KubeAI. Set `--policy` to match the active cluster policy for each job.
 
 ```bash
 CAPACITY_TRACE=results/k8s-vllm/workloads/steady-r20-seed42.jsonl

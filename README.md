@@ -6,20 +6,22 @@ KubeAI is a research prototype for routing LLM inference requests and measuring 
 
 vLLM serves the model. Kubernetes manages Pods and GPU allocations. KubeAI compares routing policies and provides a placement recommendation CLI. Replica counts and GPU sharing are configured manually in the current lab.
 
+- **Resume work:** [last completed experiment and next benchmark](#resume-here).
 - **Run on Minikube:** [first setup](deploy/kubernetes/GUIDE.md#first-setup) or [restart an existing lab](deploy/kubernetes/GUIDE.md#stop-and-restart).
 - **Progress and evidence:** [docs/PROGRESS.md](docs/PROGRESS.md).
 - **Demonstration:** [real GPU walkthrough and CPU demo](docs/DEMO.md).
+- **Printed poster:** [story, measured results and QR plan](posterkubeai.md).
 - **Earlier emulator evaluation:** [historical technical report](docs/TECHNICAL_REPORT.md).
 
 ## Objective and evaluation plan
 
 An inference service starts with enough capacity to meet its latency and reliability targets at low demand. As demand rises, KubeAI studies when to keep the current configuration, add a replica on a shared GPU, or place the next replica on a second physical GPU. When demand falls, the long-term objective is to release capacity while maintaining those targets. The routing policy chooses an eligible replica for each request. The capacity decision determines how many replicas to run and where to place them.
 
-| Experiment | Question | Planned change |
+| Experiment | Question | Status |
 | --- | --- | --- |
-| Local replica count | When does a second instance help on one shared GPU? | Replay the same traces with one vLLM replica at `0.40` and two at `0.40` each. Add one at `0.80` if stable to compare configurations with the same nominal total VRAM budget. |
-| Local routing | How much do vLLM queue and cache signals help? | Keep both replicas and the workload fixed. Compare Round robin, Capacity and KubeAI using the policy of the cluster router. |
-| Physical GPU scale-out | When does a second physical GPU justify its energy or cost? | Compare one and two active replicas on independent GPUs, then measure the transition from sustained load to a second ready replica. Two identical GPU-backed EC2 instances are one candidate testbed. |
+| Local replica configuration | When does a second instance help on one shared GPU? | Measured `1 × 0.40`, `1 × 0.80` and `2 × 0.40` with the KubeAI policy fixed. |
+| Local routing | How much do vLLM queue and cache signals help? | Next. Compare Round Robin, Capacity and KubeAI with both replicas and the workload fixed. |
+| Physical GPU scale-out | When does a second physical GPU justify its energy or cost? | Deferred until separate GPUs are available. The current campaign uses the local Minikube lab. |
 
 The vLLM memory fraction configures the per-instance VRAM budget. Two `0.40` instances have a nominal combined budget of `0.80` and share the board’s compute. Measure board energy and requests that finish within the latency target on the same workload to evaluate efficiency. [Local benchmark procedure](deploy/kubernetes/GUIDE.md#measure-shared-gpu-capacity) · [Milestones and acceptance criteria](docs/PROGRESS.md#next-steps-and-acceptance-criteria)
 
@@ -30,13 +32,21 @@ The current prototype routes requests, discovers ready Pods and records local ha
 | Area | Current implementation | Remaining work |
 | --- | --- | --- |
 | Routing | OpenAI-compatible JSON/SSE proxy; Round robin, Capacity and KubeAI policies; health/model checks; atomic local reservations and failure cooldown | Calibrate estimates and weights; isolate the contribution of each signal |
-| Experiments | Closed-loop workers, saved arrival traces and dashboard capacity sweeps with service targets and verified fleet snapshots | Run controlled shared-GPU comparisons and extend them across loads, models and physical GPUs |
+| Experiments | Closed-loop workers, saved arrival traces and dashboard capacity sweeps with service targets and verified fleet snapshots | Compare cluster routing policies under steady and burst traffic |
 | Energy | Optional GPU utilization, VRAM and board-power samples; coverage-aware gross energy estimates | Independent validation and remote/multi-GPU measurement |
-| Dashboard | Endpoint editing, connection tests, one background benchmark at a time, saved comparisons and six interactive charts | Further research views as needed; no overall evaluation score is implemented |
+| Dashboard | Endpoint editing, manual replica count, saved comparisons, per-Pod outcomes and capacity curves | Collect comparable routing results for the poster |
 | Placement | First-fit/best-fit recommendations and optional Kubernetes Pod generation | Live placement validation and coordination with changing allocations |
-| Kubernetes deployment | Live Minikube lab with EndpointSlice discovery, real vLLM Pods, persistent model cache and NVIDIA time-slicing | Controlled replica-count experiments, automatic scaling and multi-node placement |
+| Kubernetes deployment | Live Minikube lab with EndpointSlice discovery, real vLLM Pods, persistent model cache and NVIDIA time-slicing | Validate placement on separate GPUs and measure scaling transitions when hardware is available |
 
-**Checkpoint — 29 November 2026.** Minikube serves `Qwen/Qwen3-0.6B` through two healthy vLLM Pods sharing one RTX 4070 Laptop GPU. Three earlier single-replica runs at `0.75` recorded 2,165 completed requests with zero errors or drops. Those runs are a closed-loop baseline for the host-dashboard path. The controlled fixed-arrival comparison starting at `1 × 0.40` is the next experiment. [Minikube evidence](docs/PROGRESS.md#live-minikube-gpu-checkpoint)
+### Resume here
+
+Checkpoint dated **30 November 2026**.
+
+**Completed.** Four instrumented Minikube sweeps provide 60 fixed-arrival runs on one RTX 4070 Laptop GPU serving `Qwen/Qwen3-0.6B`. At 140 offered requests/s, `1 × 0.40` averaged **96.98% on time** and passed **5/6** runs. `1 × 0.80` averaged **99.60%** and passed **3/3**. `2 × 0.40` on the same GPU averaged **79.43%** and passed **0/3**. At 160 requests/s, no configuration passed every repeat. The sweeps kept the KubeAI policy fixed and the run manifests lack model-revision and image-digest declarations. [Protocol and saved evidence](docs/PROGRESS.md#shared-gpu-capacity-results)
+
+**Next run.** The repository declares `2 × 0.40` and policy `kubeai`. [Restart the lab](deploy/kubernetes/GUIDE.md#stop-and-restart) and confirm the active policy and two healthy Pods. On `18081`, use **Capacity sweep**, `60,80,100,120` requests/s, 30 seconds per rate and one repeat per launch. Keep both first-token and full-response targets fixed. Rotate the policy order across three rounds to collect 36 runs. The benchmark mode **Capacity sweep** schedules the offered load. The routing policy `capacity` selects a backend from its in-flight count and configured capacity. [Exact settings and policy switches](deploy/kubernetes/GUIDE.md#compare-policies-inside-the-cluster)
+
+**After routing.** Replay a saved burst trace across the same three policies, prepare the print figures and test the poster's public QR link on a phone. Independent-GPU placement and automatic replica management remain future work. [Next steps](docs/PROGRESS.md#next-steps-and-acceptance-criteria) · [Poster plan](posterkubeai.md#recommended-printed-poster)
 
 The **15 November 2026** exploratory hardware campaign compared all three policies with three repeats each, six workers and two vLLM instances sharing one RTX 4070 Laptop GPU outside Minikube. It recorded 5,589 completed requests with zero errors or drops. The run manifests lack model-revision and serving-image provenance. [Exploratory hardware campaign](docs/PROGRESS.md#hardware-campaign-three-policies--three-repeats)
 

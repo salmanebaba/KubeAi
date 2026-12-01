@@ -4,12 +4,14 @@
 
 1. Start the [Minikube lab](../deploy/kubernetes/GUIDE.md#first-setup) or [restart the existing profile](../deploy/kubernetes/GUIDE.md#stop-and-restart).
 2. Open the [cluster dashboard](http://127.0.0.1:18080/) and point out the two healthy vLLM Pods and the active routing policy. Both Pods serve `Qwen/Qwen3-0.6B` on one RTX 4070 Laptop GPU.
-3. In the [host benchmark dashboard](http://127.0.0.1:18081/), choose **Hardware**, **4 workers** and **30 seconds**. Enable local GPU sampling and click **Run benchmark**. The single endpoint shown here is the cluster router that distributes requests to the Pods.
+3. In the [host benchmark dashboard](http://127.0.0.1:18081/), choose **Hardware**, **Closed-loop workers**, **4 workers** and **30 seconds** for a short live demonstration. Enable local GPU sampling and click **Run benchmark**. The dashboard sends the workload to the cluster router and shows the ready vLLM Pods in **Replica fleet**.
 4. Open **Recorded runs → Inspect** to show throughput, time to first token and measured GPU energy. The power measurements cover the physical GPU. Inspect the cluster's `/metrics` on `18080` to see request counts for each Pod.
 
 For a capacity demonstration, replay one trace with `1 × 0.40` and `2 × 0.40` on the same GPU. Keep the cluster policy fixed and inspect latency, failures and board energy. To demonstrate routing, keep both Pods ready and change the cluster policy. [Shared-GPU capacity procedure](../deploy/kubernetes/GUIDE.md#measure-shared-gpu-capacity) · [Routing comparison](../deploy/kubernetes/GUIDE.md#compare-policies-inside-the-cluster)
 
-The progress report records the earlier `1 × 0.75` single-replica baseline and the live two-replica deployment. The controlled capacity comparison and the independent-GPU scale-out study are planned. [Current results](PROGRESS.md#live-minikube-gpu-checkpoint)
+For the stand, open the saved capacity results before running a live demo. At 140 offered requests/s, `1 × 0.80` delivered **99.60% on time** and `2 × 0.40` on the same GPU delivered **79.43%**. Both configurations completed every request at that rate. The difference is visible in end-to-end latency. The next benchmark holds both Pods fixed and compares the three routing policies. [Saved capacity results](PROGRESS.md#shared-gpu-capacity-results) · [Next routing run](../deploy/kubernetes/GUIDE.md#compare-policies-inside-the-cluster)
+
+The printed QR is planned for the public companion page at `https://kubeai.salmanebaba.page`, pending deployment and a phone test. The local dashboard drives the live demonstration at the stand. [Poster and QR plan](../posterkubeai.md#recommended-printed-poster)
 
 ## Five-minute CPU demonstration
 
