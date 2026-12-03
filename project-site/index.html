@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f6f0">
+  <meta name="description" content="KubeAI is an INPT research prototype for adaptive LLM inference routing. Explore measured GPU replica, routing and burst experiments.">
+  <title>KubeAI — LLM inference under load</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="site.js" type="module"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header" id="top">
+    <div class="wrap header-inner">
+      <a class="wordmark" href="#top" aria-label="KubeAI home">
+        <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>KubeAI
+      </a>
+      <nav aria-label="Main navigation">
+        <a href="#results">Results</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#methods">Methods</a>
+      </nav>
+      <a class="source-link" href="https://github.com/salmanebaba/KubeAi">Source code</a>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-content">
+        <p class="eyebrow hero-eyebrow">INPT <span></span> PEPPERS 2026</p>
+        <h1 id="hero-title">LLM inference<br><em>under load.</em></h1>
+        <p class="hero-lede">KubeAI studies how request routing and replica configuration affect latency, reliability and GPU energy when serving language models.</p>
+        <a class="button" href="#results">Explore the results</a>
+      </div>
+      <figure class="network">
+        <div class="network-heading">
+          <p>Request flow</p>
+          <span>Illustrated architecture</span>
+        </div>
+        <div class="network-diagram" aria-hidden="true">
+          <div class="network-node input-node">
+            <span class="node-icon input-icon"><i></i><i></i><i></i></span>
+            <strong>Requests</strong><small>Client</small>
+          </div>
+          <div class="wire entry-wire"><i></i></div>
+          <div class="network-node router-node">
+            <span class="node-icon router-icon"><i></i><i></i><i></i></span>
+            <strong>KubeAI</strong><small>Router</small>
+          </div>
+          <div class="wire branch-wire"><i></i><i></i></div>
+          <div class="gpu">
+            <div class="gpu-label">Shared GPU</div>
+            <div class="replica"><span>A</span><div><strong>Replica A</strong><small>vLLM</small></div></div>
+            <div class="replica"><span>B</span><div><strong>Replica B</strong><small>vLLM</small></div></div>
+          </div>
+        </div>
+        <figcaption><span></span>KubeAI routes each request to one eligible vLLM replica.</figcaption>
+      </figure>
+    </section>
+
+    <dl class="bench-meta" aria-label="Benchmark context">
+      <div><dt>Hardware</dt><dd>RTX 4070 Laptop GPU</dd></div>
+      <div><dt>Model</dt><dd>Qwen3-0.6B</dd></div>
+      <div><dt>Evidence</dt><dd>105 hardware runs</dd></div>
+      <div><dt>Service target</dt><dd>95% on time</dd></div>
+    </dl>
+
+    <section class="section results" id="results" aria-labelledby="results-title">
+      <div class="section-heading">
+        <h2 id="results-title">The benchmark results</h2>
+        <p>See what changed when we varied replica layout, routing policy and demand on one physical GPU.</p>
+      </div>
+      <div class="experiment-tabs" role="tablist" aria-label="Benchmark experiment">
+        <button type="button" role="tab" id="tab-layout" aria-controls="experiment-panel" aria-selected="true" data-experiment="layout">Replica configuration</button>
+        <button type="button" role="tab" id="tab-routing" aria-controls="experiment-panel" aria-selected="false" tabindex="-1" data-experiment="routing">Routing policies</button>
+        <button type="button" role="tab" id="tab-burst" aria-controls="experiment-panel" aria-selected="false" tabindex="-1" data-experiment="burst">Burst traffic</button>
+      </div>
+      <article class="experiment" id="experiment-panel" role="tabpanel" aria-labelledby="tab-layout" tabindex="0">
+        <div class="plot-panel">
+          <div class="plot-heading">
+            <div>
+              <h3 id="plot-title">On-time responses</h3>
+              <p id="plot-context">Steady traffic · KubeAI policy fixed</p>
+            </div>
+            <p class="target-key"><i></i>95% target</p>
+          </div>
+          <p id="plot-empty" role="status">Loading measured results…</p>
+          <canvas id="plot" role="img" aria-describedby="plot-note" hidden>See the measurement table for the chart values.</canvas>
+          <ul class="plot-legend" id="plot-legend" aria-label="Chart series"></ul>
+          <p class="plot-note" id="plot-note"></p>
+        </div>
+        <aside class="readout" aria-labelledby="readout-title">
+          <div class="point-select">
+            <label for="chart-point" id="point-label">Offered load</label>
+            <select id="chart-point" disabled></select>
+          </div>
+          <div class="readout-story" aria-live="polite" aria-atomic="true">
+            <strong class="readout-number" id="readout-number"></strong>
+            <h3 id="readout-title"></h3>
+            <p id="readout-copy"></p>
+          </div>
+          <dl id="readout-values" class="readout-values"></dl>
+        </aside>
+        <details class="measurement-details">
+          <summary>View the measurements</summary>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="On-time completion measurements">
+            <table id="measurements"></table>
+          </div>
+        </details>
+      </article>
+    </section>
+
+    <section class="section architecture" id="architecture" aria-labelledby="architecture-title">
+      <div class="section-heading">
+        <h2 id="architecture-title">What KubeAI controls</h2>
+        <p>vLLM serves the model, Kubernetes manages the Pods, and KubeAI decides where each request goes.</p>
+      </div>
+      <div class="architecture-details">
+        <article>
+          <span class="study-state">Implemented</span>
+          <h3>Request routing</h3>
+          <p>The router finds healthy replicas that serve the requested model. KubeAI scores their load, estimated service time and KV-cache occupancy. Round Robin and Capacity provide baselines.</p>
+        </article>
+        <article>
+          <span class="study-state">Measured on one GPU</span>
+          <h3>Replica layout</h3>
+          <p>Configure the number of vLLM Pods and the memory budget of each. Replicas on the same GPU share its compute. The experiments compare the resulting response times and board energy.</p>
+        </article>
+        <article>
+          <span class="study-state">Research objective</span>
+          <h3>Physical GPU capacity</h3>
+          <p>A separate experiment will measure adding a replica on a second physical GPU, including how long it takes to become ready and how service changes during the transition.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section methods" id="methods" aria-labelledby="methods-title">
+      <div>
+        <h2 id="methods-title">How we measured</h2>
+        <p>Benchmarks replayed scheduled requests against real vLLM Pods in Minikube on one NVIDIA RTX 4070 Laptop GPU.</p>
+        <a class="text-link" href="https://github.com/salmanebaba/KubeAi/blob/main/docs/PROGRESS.md">Read the experiment notes</a>
+      </div>
+      <dl class="method-list">
+        <div><dt>On-time response</dt><dd>First token within 300 ms and full response within 1,000 ms of the scheduled arrival.</dd></div>
+        <div><dt>Steady workload</dt><dd>60 replica-layout runs and 36 routing runs. The plotted values average repeats at each offered rate.</dd></div>
+        <div><dt>Burst workload</dt><dd>9 replays of the same trace, at nominal rates of 30, 120 and 30 requests/s. Requests are assigned to a phase by scheduled arrival.</dd></div>
+        <div><dt>Scope of the measurements</dt><dd>One model and one GPU. Model revision and serving-image digest were recorded for routing and burst. The replica-layout manifests omit those declarations.</dd></div>
+      </dl>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap footer-inner">
+      <a class="wordmark" href="#top"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>KubeAI</a>
+      <p>S. Baba · Y. Najmi · A. Ezzhar · N. Elm</p>
+      <p>INPT · PEPPERS 2026</p>
+    </div>
+  </footer>
+</body>
+</html>

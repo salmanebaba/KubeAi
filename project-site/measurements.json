@@ -1,0 +1,294 @@
+{
+  "layout": {
+    "labels": [
+      "120",
+      "140",
+      "160",
+      "180",
+      "200"
+    ],
+    "series": {
+      "single40": [
+        {
+          "onTime": 96.1343,
+          "p95Ms": 699.6,
+          "runs": 6,
+          "passes": 4
+        },
+        {
+          "onTime": 96.9762,
+          "p95Ms": 722.6,
+          "runs": 6,
+          "passes": 5
+        },
+        {
+          "onTime": 91.2569,
+          "p95Ms": 901.3,
+          "runs": 6,
+          "passes": 2
+        },
+        {
+          "onTime": 78.8611,
+          "p95Ms": 1051.7,
+          "runs": 6,
+          "passes": 0
+        },
+        {
+          "onTime": 70.0694,
+          "p95Ms": 1126.4,
+          "runs": 6,
+          "passes": 0
+        }
+      ],
+      "single80": [
+        {
+          "onTime": 97.8981,
+          "p95Ms": 658.4,
+          "runs": 3,
+          "passes": 2
+        },
+        {
+          "onTime": 99.5952,
+          "p95Ms": 682.4,
+          "runs": 3,
+          "passes": 3
+        },
+        {
+          "onTime": 90.3611,
+          "p95Ms": 940.4,
+          "runs": 3,
+          "passes": 0
+        },
+        {
+          "onTime": 76.2284,
+          "p95Ms": 1069.6,
+          "runs": 3,
+          "passes": 0
+        },
+        {
+          "onTime": 68.85,
+          "p95Ms": 1116.0,
+          "runs": 3,
+          "passes": 0
+        }
+      ],
+      "shared40": [
+        {
+          "onTime": 79.5278,
+          "p95Ms": 1244.8,
+          "runs": 3,
+          "passes": 0
+        },
+        {
+          "onTime": 79.4286,
+          "p95Ms": 1407.5,
+          "runs": 3,
+          "passes": 0
+        },
+        {
+          "onTime": 77.0139,
+          "p95Ms": 1505.4,
+          "runs": 3,
+          "passes": 0
+        },
+        {
+          "onTime": 71.7593,
+          "p95Ms": 1561.9,
+          "runs": 3,
+          "passes": 0
+        },
+        {
+          "onTime": 64.5278,
+          "p95Ms": 1587.1,
+          "runs": 3,
+          "passes": 0
+        }
+      ]
+    },
+    "jobIds": {
+      "single40": [
+        "20261129T230120-65ebe15b",
+        "20261130T000500-f2589bda"
+      ],
+      "single80": [
+        "20261130T005302-be45f3e6"
+      ],
+      "shared40": [
+        "20261129T231933-775770dc"
+      ]
+    }
+  },
+  "routing": {
+    "labels": [
+      "60",
+      "80",
+      "100",
+      "120"
+    ],
+    "series": {
+      "kubeai": [
+        {
+          "onTime": 97.6111,
+          "p95Ms": 964.4,
+          "runs": 3,
+          "passes": 3
+        },
+        {
+          "onTime": 91.6944,
+          "p95Ms": 1014.0,
+          "runs": 3,
+          "passes": 0
+        },
+        {
+          "onTime": 80.1778,
+          "p95Ms": 1129.3,
+          "runs": 3,
+          "passes": 0
+        },
+        {
+          "onTime": 80.1204,
+          "p95Ms": 1242.2,
+          "runs": 3,
+          "passes": 0
+        }
+      ],
+      "round_robin": [
+        {
+          "onTime": 99.0,
+          "p95Ms": 965.5,
+          "runs": 3,
+          "passes": 3
+        },
+        {
+          "onTime": 87.375,
+          "p95Ms": 1035.1,
+          "runs": 3,
+          "passes": 0
+        },
+        {
+          "onTime": 79.7889,
+          "p95Ms": 1172.4,
+          "runs": 3,
+          "passes": 0
+        },
+        {
+          "onTime": 79.2685,
+          "p95Ms": 1329.8,
+          "runs": 3,
+          "passes": 0
+        }
+      ],
+      "capacity": [
+        {
+          "onTime": 98.2037,
+          "p95Ms": 949.7,
+          "runs": 3,
+          "passes": 3
+        },
+        {
+          "onTime": 92.4444,
+          "p95Ms": 1009.3,
+          "runs": 3,
+          "passes": 0
+        },
+        {
+          "onTime": 78.6556,
+          "p95Ms": 1136.2,
+          "runs": 3,
+          "passes": 0
+        },
+        {
+          "onTime": 80.1389,
+          "p95Ms": 1248.0,
+          "runs": 3,
+          "passes": 0
+        }
+      ]
+    },
+    "jobIds": {
+      "kubeai": [
+        "20261130T215112-8f24ba77",
+        "20261130T221305-c807219c",
+        "20261130T221849-a7a6ec90"
+      ],
+      "round_robin": [
+        "20261130T215933-861f4c7e",
+        "20261130T220719-97aa1086",
+        "20261130T222212-e206d6fc"
+      ],
+      "capacity": [
+        "20261130T220147-7ff4e8c2",
+        "20261130T221045-a4194a5f",
+        "20261130T221559-b281ea0f"
+      ]
+    }
+  },
+  "burst": {
+    "labels": [
+      "Before",
+      "During",
+      "After"
+    ],
+    "series": {
+      "kubeai": [
+        {
+          "onTime": 99.25,
+          "runs": 3
+        },
+        {
+          "onTime": 76.5,
+          "runs": 3
+        },
+        {
+          "onTime": 99.75,
+          "runs": 3
+        }
+      ],
+      "round_robin": [
+        {
+          "onTime": 99.3333,
+          "runs": 3
+        },
+        {
+          "onTime": 77.25,
+          "runs": 3
+        },
+        {
+          "onTime": 99.8333,
+          "runs": 3
+        }
+      ],
+      "capacity": [
+        {
+          "onTime": 99.3333,
+          "runs": 3
+        },
+        {
+          "onTime": 77.25,
+          "runs": 3
+        },
+        {
+          "onTime": 99.9167,
+          "runs": 3
+        }
+      ]
+    },
+    "jobIds": {
+      "kubeai": [
+        "20261203T082612-5a7bc343",
+        "20261203T082647-cf9405dc",
+        "20261203T082721-90b1cb31"
+      ],
+      "round_robin": [
+        "20261203T081433-da74bffc",
+        "20261203T081507-ed48a899",
+        "20261203T081541-3ededc66"
+      ],
+      "capacity": [
+        "20261203T082212-e7338a78",
+        "20261203T082246-346c1a2b",
+        "20261203T082320-6c50b370"
+      ]
+    }
+  }
+}
